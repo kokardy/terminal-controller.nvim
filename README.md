@@ -4,11 +4,13 @@ Send visual selections and remotely control existing Neovim `:terminal` buffers 
 
 ## Features
 
-- **Works with existing terminals**: Automatically discovers running `:terminal` buffers (prioritizing visible AI CLI terminals such as `claude` / `agy` by default) instead of managing its own terminal lifecycle.
+- **Works with existing visible terminals**: Targets active `:terminal` buffers visible in the current tab page (using `priority_patterns` such as `claude` / `agy` to prioritize candidates and initial selection without hiding other visible terminals).
+- **Tab-local sticky target management**: Remembers the active target per tab page and shares it between Send and Remote control (`target.mode = "sticky"` by default), or switches to per-action selection (`target.mode = "prompt"`).
+- **Rich target picker & statusline helper**: Displays active marker, buffer number, short name, window number, and terminal title / recent output preview in `vim.ui.select`, plus a zero-dependency `statusline()` helper for Neovim's built-in `'statusline'`.
 - **Bracketed paste sending**: Auto-detects whether the target terminal is in bracketed paste mode and skips wrapping for canonical/password prompts (such as `sudo`, `ssh`, `read -s`, `getpass`) (`bracketed_paste = "auto"` by default), while safely wrapping multiline prompts and CLI Vim modes when bracketed paste is active.
   - Paste only (edit before submitting)
   - Paste and submit (delayed `<CR>`)
-- **Terminal Remote Control mode**: Opens a compact floating key-guide window so you can send raw key sequences (arrows, `<CR>`, `<Space>`, `<Tab>`, `<S-Tab>`, `1`-`9`, `<Esc>`, `<C-c>`) and scroll the target terminal window (`j`/`k`, `<C-u>`/`<C-d>`, `<C-b>`/`<C-f>`, `gg`/`G`) while staying in your editing workflow.
+- **Terminal Remote Control mode**: Opens a compact floating key-guide window showing the target index/total (e.g., `Target: [12] claude (1/2)`) so you can send raw key sequences (arrows, `<CR>`, `<Space>`, `<Tab>`, `<S-Tab>`, `1`-`9`, `<Esc>`, `<C-c>`) and scroll the target terminal window (`j`/`k`, `<C-u>`/`<C-d>`, `<C-b>`/`<C-f>`, `gg`/`G`) while staying in your editing workflow.
 
 ## Requirements
 
@@ -34,6 +36,13 @@ require("terminal_controller").setup({
   -- Lua patterns matched against terminal buffer names to prioritize targets
   priority_patterns = { "claude", "agy" },
 
+  target = {
+    -- "sticky" (tab-local active target shared by send/remote) or "prompt" (always ask when multiple)
+    mode = "sticky",
+    -- nil or fun(buf: number, info: table): string
+    format_item = nil,
+  },
+
   send = {
     -- "auto" (detect terminal/prompt mode), true (always wrap), or false (raw)
     bracketed_paste = "auto",
@@ -45,7 +54,7 @@ require("terminal_controller").setup({
     title = " Terminal Remote ",
     border = "rounded",
     zindex = 200,
-    -- string[] or fun(target_buf: number, short_name: string): string[]
+    -- string[] or fun(target_buf: number, short_name: string, context: { index: number|nil, total: number }): string[]
     guide_lines = nil,
     key_sequences = {
       { "K", "\27[A" },
@@ -101,6 +110,7 @@ require("terminal_controller").setup({
     send = "<Leader>s",
     send_submit = "<Leader>S",
     remote = "<Leader>tr",
+    select = "<Leader>ts",
   },
 })
 ```
@@ -112,6 +122,7 @@ require("terminal_controller").setup({
 | `:TerminalControllerSend` | Yes | Send lines to terminal (paste only) |
 | `:TerminalControllerSendSubmit` | Yes | Send lines to terminal and submit |
 | `:TerminalControllerRemote` | No | Toggle terminal remote control mode |
+| `:TerminalControllerSelect` | No | Open target terminal picker (with `!`, set the current terminal immediately) |
 
 ## Lua API
 
@@ -119,8 +130,28 @@ require("terminal_controller").setup({
 - `require("terminal_controller").send_selection(opts)` — Send the current visual selection (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
 - `require("terminal_controller").send_range(line1, line2, opts)` — Send a line range from the current buffer (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
 - `require("terminal_controller").send_text(text, opts)` — Send arbitrary text (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
+- `require("terminal_controller").select_target(opts)` — Select and store the active target terminal for the current tab page.
+- `require("terminal_controller").set_target(buf, opts)` — Set the active target terminal (`buf` defaults to the current buffer).
+- `require("terminal_controller").get_target(tabpage)` — Return the active visible target buffer number, or `nil`.
+- `require("terminal_controller").get_target_info(tabpage)` — Return `{ buf, short_name, win, winnr, index, total, is_priority }`, or `nil`.
+- `require("terminal_controller").clear_target(tabpage, opts)` — Clear the stored active target for the tab page.
+- `require("terminal_controller").statusline(tabpage)` — Return a formatted string (e.g., `[TC: 12 claude (1/2)]`) for Neovim's built-in `'statusline'`, or `""` when unset.
 - `require("terminal_controller").start_remote()` — Toggle terminal remote control mode.
 - `require("terminal_controller").close_remote(restore_focus)` — Close the remote control window.
+
+## Statusline Integration
+
+No external statusline plugin is required. Embed `statusline()` directly in Neovim's built-in `'statusline'`:
+
+```lua
+-- If you already have a custom statusline:
+vim.o.statusline = vim.o.statusline .. " %{v:lua.require('terminal_controller').statusline()}"
+
+-- If 'statusline' is empty (Neovim default), keep standard items explicitly:
+vim.o.statusline = "%f %h%m%r%=%{v:lua.require('terminal_controller').statusline()} %-14.(%l,%c%V%) %P"
+```
+
+Whenever the active target is set, switched, or cleared, the plugin triggers `redrawstatus` and emits the `User` autocmd `TerminalControllerTargetChanged` with `ev.data = { tabpage, buf, prev_buf }`.
 
 ## Remote Control Default Keys
 
