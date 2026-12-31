@@ -1,0 +1,258 @@
+local config = require("terminal_controller.config")
+local terminal = require("terminal_controller.terminal")
+
+local AUGROUP_NAME = "TerminalControllerRemote"
+local remote_state = nil
+
+local M = {}
+
+local function remote_win_layout(lines)
+  local max_width = 0
+  for _, line in ipairs(lines) do
+    local w = vim.fn.strdisplaywidth(line)
+    if w > max_width then
+      max_width = w
+    end
+  end
+
+  local width = math.min(max_width + 1, math.max(20, vim.o.columns - 4))
+  local has_tabline = vim.o.showtabline == 2 or (vim.o.showtabline == 1 and #vim.api.nvim_list_tabpages() > 1)
+  local row = has_tabline and 1 or 0
+  local col = math.max(0, vim.o.columns - 1)
+
+  return {
+    relative = "editor",
+    anchor = "NE",
+    row = row,
+    col = col,
+    width = width,
+    height = #lines,
+  }
+end
+
+local function build_guide_lines(target_buf)
+  local remote_cfg = config.get().remote
+  local short_name = terminal.short_terminal_name(target_buf)
+  local custom = remote_cfg.guide_lines
+  if type(custom) == "function" then
+    return custom(target_buf, short_name)
+  elseif type(custom) == "table" then
+    return vim.deepcopy(custom)
+  end
+  return {
+    string.format(" Target: [%d] %s", target_buf, short_name),
+    " Arrows/hl:Move  Enter:Confirm  Space:Select  1-9:Num",
+    " j/k,C-e/y:Line  C-u/d:Half  C-b/f:Page  G/gg:Bot/Top",
+    " Tab/S-Tab:Cycle  e:Esc  C-c:Int  s:Switch  q/Esc:Quit",
+  }
+end
+
+function M.close_remote(restore_focus)
+  if not remote_state then
+    return
+  end
+  local state = remote_state
+  remote_state = nil
+
+  pcall(vim.api.nvim_clear_autocmds, { group = AUGROUP_NAME })
+
+  if state.win and vim.api.nvim_win_is_valid(state.win) then
+    pcall(vim.api.nvim_win_close, state.win, true)
+  end
+  if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+    pcall(vim.api.nvim_buf_delete, state.buf, { force = true })
+  end
+  if restore_focus and state.prev_win and vim.api.nvim_win_is_valid(state.prev_win) then
+    pcall(vim.api.nvim_set_current_win, state.prev_win)
+  end
+end
+
+local function send_remote_key(seq)
+  if not remote_state then
+    return
+  end
+  if not terminal.send_raw_to_buf(remote_state.target_buf, seq) then
+    M.close_remote(true)
+    vim.notify("Target terminal has exited", vim.log.levels.WARN)
+  end
+end
+
+local function scroll_remote_target(normal_cmd)
+  if not remote_state then
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(remote_state.target_buf) then
+    M.close_remote(true)
+    vim.notify("Target terminal has exited", vim.log.levels.WARN)
+    return
+  end
+  local target_win = terminal.find_target_win(remote_state.target_buf)
+  if not target_win then
+    vim.notify("Target terminal window is not visible", vim.log.levels.WARN)
+    return
+  end
+  local keys = vim.api.nvim_replace_termcodes(normal_cmd, true, false, true)
+  pcall(vim.api.nvim_win_call, target_win, function()
+    vim.cmd.normal({ args = { keys }, bang = true })
+    if normal_cmd == "<C-e>" and vim.fn.line("w$") >= vim.api.nvim_buf_line_count(0) then
+      local view_after = vim.fn.winsaveview()
+      vim.cmd.normal({ args = { "Gzb" }, bang = true })
+      local bottom_view = vim.fn.winsaveview()
+      local same_top = view_after.topline == bottom_view.topline
+      local before_bottom = view_after.topline < bottom_view.topline
+      if before_bottom or (same_top and (view_after.skipcol or 0) < (bottom_view.skipcol or 0)) then
+        vim.fn.winrestview(view_after)
+      end
+    end
+  end)
+end
+
+local function setup_remote_keymaps(guide_buf)
+  local remote_cfg = config.get().remote
+  local kopts = { buffer = guide_buf, nowait = true, silent = true }
+
+  for _, mapping in ipairs(remote_cfg.key_sequences or {}) do
+    local lhs, seq = mapping[1], mapping[2]
+    vim.keymap.set("n", lhs, function()
+      send_remote_key(seq)
+    end, kopts)
+  end
+
+  for _, mapping in ipairs(remote_cfg.scroll_actions or {}) do
+    local lhs, cmd = mapping[1], mapping[2]
+    vim.keymap.set("n", lhs, function()
+      scroll_remote_target(cmd)
+    end, kopts)
+  end
+
+  for _, lhs in ipairs(remote_cfg.close_keys or {}) do
+    vim.keymap.set("n", lhs, function()
+      M.close_remote(true)
+    end, kopts)
+  end
+
+  local switch_key = remote_cfg.switch_key
+  if type(switch_key) == "string" and switch_key ~= "" then
+    vim.keymap.set("n", switch_key, function()
+      if not remote_state then
+        return
+      end
+      local targets = terminal.find_all_visible_terminals()
+      if #targets <= 1 then
+        vim.notify("No other visible terminal buffers", vim.log.levels.INFO)
+        return
+      end
+
+      local saved_prev_win = remote_state.prev_win
+      local saved_target = remote_state.target_buf
+      M.close_remote(true)
+
+      vim.ui.select(targets, {
+        prompt = "Select terminal to control:",
+        format_item = terminal.format_terminal_item,
+      }, function(choice)
+        if choice then
+          M.open_remote(choice, saved_prev_win)
+        elseif terminal.is_alive_terminal(saved_target) then
+          M.open_remote(saved_target, saved_prev_win)
+        end
+      end)
+    end, kopts)
+  end
+
+  for _, lhs in ipairs(remote_cfg.nop_keys or {}) do
+    vim.keymap.set("n", lhs, "<Nop>", kopts)
+  end
+end
+
+function M.open_remote(target_buf, prev_win)
+  if remote_state then
+    M.close_remote(false)
+  end
+
+  prev_win = (prev_win and vim.api.nvim_win_is_valid(prev_win)) and prev_win or vim.api.nvim_get_current_win()
+
+  if not terminal.is_alive_terminal(target_buf) then
+    vim.notify("Target terminal has exited", vim.log.levels.WARN)
+    return
+  end
+
+  local remote_cfg = config.get().remote
+  local lines = build_guide_lines(target_buf)
+
+  local guide_buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[guide_buf].buftype = "nofile"
+  vim.bo[guide_buf].bufhidden = "wipe"
+  vim.bo[guide_buf].swapfile = false
+  vim.bo[guide_buf].filetype = "terminal_controller_remote"
+  vim.api.nvim_buf_set_lines(guide_buf, 0, -1, false, lines)
+  vim.bo[guide_buf].modifiable = false
+  vim.bo[guide_buf].readonly = true
+
+  local win_opts = vim.tbl_extend("force", remote_win_layout(lines), {
+    style = "minimal",
+    border = remote_cfg.border,
+    title = remote_cfg.title,
+    title_pos = "center",
+    zindex = remote_cfg.zindex,
+  })
+  local guide_win = vim.api.nvim_open_win(guide_buf, true, win_opts)
+  vim.wo[guide_win].winblend = 0
+  vim.wo[guide_win].cursorline = false
+  vim.wo[guide_win].wrap = false
+
+  remote_state = {
+    win = guide_win,
+    buf = guide_buf,
+    target_buf = target_buf,
+    prev_win = prev_win,
+  }
+
+  setup_remote_keymaps(guide_buf)
+
+  local augroup = vim.api.nvim_create_augroup(AUGROUP_NAME, { clear = true })
+  vim.api.nvim_create_autocmd({ "WinLeave", "BufLeave" }, {
+    group = augroup,
+    buffer = guide_buf,
+    once = true,
+    callback = function()
+      M.close_remote(false)
+    end,
+  })
+  vim.api.nvim_create_autocmd("VimResized", {
+    group = augroup,
+    callback = function()
+      if remote_state and vim.api.nvim_win_is_valid(remote_state.win) and vim.api.nvim_buf_is_valid(remote_state.buf) then
+        local cur_lines = vim.api.nvim_buf_get_lines(remote_state.buf, 0, -1, false)
+        pcall(vim.api.nvim_win_set_config, remote_state.win, remote_win_layout(cur_lines))
+      end
+    end,
+  })
+end
+
+function M.start_remote()
+  if remote_state then
+    M.close_remote(true)
+    return
+  end
+
+  local prev_win = vim.api.nvim_get_current_win()
+  local targets = terminal.find_target_terminals({ visible_only = true })
+  if #targets == 0 then
+    vim.notify("No visible active terminal buffer found", vim.log.levels.WARN)
+    return
+  elseif #targets == 1 then
+    M.open_remote(targets[1], prev_win)
+  else
+    vim.ui.select(targets, {
+      prompt = "Select terminal to control:",
+      format_item = terminal.format_terminal_item,
+    }, function(choice)
+      if choice then
+        M.open_remote(choice, prev_win)
+      end
+    end)
+  end
+end
+
+return M

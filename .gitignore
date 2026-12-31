@@ -1,0 +1,20 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.nvim.lua
+.exrc
+
+# Vim / Neovim docs
+doc/tags
+
+# Lua / Testing / Build
+luac.out
+luacov.stats.out
+luacov.report.out
+*.src.rock
+*.rock
+.repro/
+.tests/
