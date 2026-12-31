@@ -48,7 +48,9 @@ require("terminal_controller").setup({
     -- string[] or fun(target_buf: number, short_name: string): string[]
     guide_lines = nil,
     key_sequences = {
+      { "K", "\27[A" },
       { "<Up>", "\27[A" },
+      { "J", "\27[B" },
       { "<Down>", "\27[B" },
       { "l", "\27[C" },
       { "<Right>", "\27[C" },
@@ -124,9 +126,9 @@ require("terminal_controller").setup({
 
 | Key | Action |
 | --- | --- |
-| `<Up>`, `<Down>`, `<Left>`, `<Right>`, `h`, `l` | Send arrow keys |
+| `<Up>`, `<Down>`, `<Left>`, `<Right>`, `h`, `l`, `J`, `K` | Send arrow keys (`J`: Down, `K`: Up) |
 | `<CR>` | Confirm (Enter) |
-| `<Space>` | Toggle / select (Space) |
+| `<Space>` | Toggle checkbox / select (Space) |
 | `1`-`9` | Send digit keys |
 | `<Tab>`, `<S-Tab>` | Cycle choices |
 | `e` | Send `<Esc>` |
