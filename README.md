@@ -5,7 +5,7 @@ Send visual selections and remotely control existing Neovim `:terminal` buffers 
 ## Features
 
 - **Works with existing terminals**: Automatically discovers running `:terminal` buffers (prioritizing visible AI CLI terminals such as `claude` / `agy` by default) instead of managing its own terminal lifecycle.
-- **Bracketed paste sending**: Sends visual selections or line ranges wrapped in bracketed paste sequences (`\27[200~` ... `\27[201~`) to handle multiline prompts and CLI Vim modes safely.
+- **Bracketed paste sending**: Auto-detects whether the target terminal is in bracketed paste mode and skips wrapping for canonical/password prompts (such as `sudo`, `ssh`, `read -s`, `getpass`) (`bracketed_paste = "auto"` by default), while safely wrapping multiline prompts and CLI Vim modes when bracketed paste is active.
   - Paste only (edit before submitting)
   - Paste and submit (delayed `<CR>`)
 - **Terminal Remote Control mode**: Opens a compact floating key-guide window so you can send raw key sequences (arrows, `<CR>`, `<Space>`, `<Tab>`, `<S-Tab>`, `1`-`9`, `<Esc>`, `<C-c>`) and scroll the target terminal window (`j`/`k`, `<C-u>`/`<C-d>`, `<C-b>`/`<C-f>`, `gg`/`G`) while staying in your editing workflow.
@@ -35,8 +35,8 @@ require("terminal_controller").setup({
   priority_patterns = { "claude", "agy" },
 
   send = {
-    -- Wrap text with bracketed paste escape sequences
-    bracketed_paste = true,
+    -- "auto" (detect terminal/prompt mode), true (always wrap), or false (raw)
+    bracketed_paste = "auto",
     -- Delay before sending <CR> when submitting (0 sends immediately)
     submit_delay_ms = 150,
   },
@@ -116,9 +116,9 @@ require("terminal_controller").setup({
 ## Lua API
 
 - `require("terminal_controller").setup(opts)` — Configure options and register keymaps.
-- `require("terminal_controller").send_selection(opts)` — Send the current visual selection (`opts.submit`, `opts.buf`).
-- `require("terminal_controller").send_range(line1, line2, opts)` — Send a line range from the current buffer (`opts.submit`, `opts.buf`).
-- `require("terminal_controller").send_text(text, opts)` — Send arbitrary text (`opts.submit`, `opts.buf`).
+- `require("terminal_controller").send_selection(opts)` — Send the current visual selection (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
+- `require("terminal_controller").send_range(line1, line2, opts)` — Send a line range from the current buffer (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
+- `require("terminal_controller").send_text(text, opts)` — Send arbitrary text (`opts.submit`, `opts.buf`, `opts.bracketed_paste`).
 - `require("terminal_controller").start_remote()` — Toggle terminal remote control mode.
 - `require("terminal_controller").close_remote(restore_focus)` — Close the remote control window.
 
