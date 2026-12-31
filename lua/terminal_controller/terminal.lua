@@ -33,8 +33,12 @@ local function ensure_tab_cleanup_autocmd()
   vim.api.nvim_create_autocmd("TabClosed", {
     group = group,
     callback = function()
+      local active_tabs = {}
+      for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+        active_tabs[tp] = true
+      end
       for tp in pairs(tab_targets) do
-        if not vim.api.nvim_tabpage_is_valid(tp) then
+        if not active_tabs[tp] then
           tab_targets[tp] = nil
         end
       end
@@ -500,58 +504,96 @@ function M.is_canonical_pty(chan)
   return (" " .. res.stdout .. " "):find("%sicanon%s") ~= nil
 end
 
+local function strip_ht_filter(tpf)
+  if type(tpf) ~= "string" or tpf == "" then
+    return tpf, false
+  end
+  local kept = {}
+  local removed = false
+  for _, flag in ipairs(vim.split(tpf, ",", { plain = true, trimempty = true })) do
+    local trimmed = vim.trim(flag)
+    if trimmed:upper() == "HT" then
+      removed = true
+    elseif trimmed ~= "" then
+      table.insert(kept, trimmed)
+    end
+  end
+  return table.concat(kept, ","), removed
+end
+
 local function send_auto_bracketed_paste(buf, chan, text)
   if M.is_canonical_pty(chan) then
-    vim.api.nvim_chan_send(chan, text)
-    return
+    return pcall(vim.api.nvim_chan_send, chan, text)
   end
 
-  local orig_paste = vim.paste
-  local sent = false
-  ---@diagnostic disable-next-line: duplicate-set-field
-  vim.paste = function()
-    vim.api.nvim_chan_send(chan, text)
-    sent = true
-    return true
+  if not M.is_alive_terminal(buf) then
+    return false
   end
-  pcall(vim.api.nvim_buf_call, buf, function()
-    vim.api.nvim_paste("", false, -1)
+
+  local has_tpf, orig_tpf = pcall(function()
+    return vim.o.termpastefilter
   end)
-  vim.paste = orig_paste
-  if not sent then
-    vim.api.nvim_chan_send(chan, text)
+  local filtered_tpf, removed = nil, false
+  if has_tpf then
+    filtered_tpf, removed = strip_ht_filter(orig_tpf)
+    if removed then
+      pcall(function()
+        vim.o.termpastefilter = filtered_tpf
+      end)
+    end
   end
+
+  local lines = vim.split(text, "\n", { plain = true })
+  local ok = pcall(vim.api.nvim_buf_call, buf, function()
+    vim.api.nvim_put(lines, "c", false, true)
+  end)
+
+  if has_tpf and removed then
+    pcall(function()
+      vim.o.termpastefilter = orig_tpf
+    end)
+  end
+
+  if not ok then
+    return pcall(vim.api.nvim_chan_send, chan, text)
+  end
+  return true
 end
 
 function M.send_text_to_buf(buf, text, submit, opts)
   opts = opts or {}
+  if not M.is_alive_terminal(buf) then
+    return false
+  end
   local send_cfg = config.get().send
   local bp_mode = opts.bracketed_paste
   if bp_mode == nil then
     bp_mode = send_cfg.bracketed_paste
   end
   local chan = vim.bo[buf].channel
+  local ok = false
   if bp_mode == true then
-    vim.api.nvim_chan_send(chan, "\27[200~" .. text .. "\27[201~")
+    ok = pcall(vim.api.nvim_chan_send, chan, "\27[200~" .. text .. "\27[201~")
   elseif bp_mode == false then
-    vim.api.nvim_chan_send(chan, text)
+    ok = pcall(vim.api.nvim_chan_send, chan, text)
   else
-    send_auto_bracketed_paste(buf, chan, text)
+    ok = send_auto_bracketed_paste(buf, chan, text)
   end
   if submit then
     local delay = send_cfg.submit_delay_ms or 0
     if delay > 0 then
       vim.defer_fn(function()
         if M.is_alive_terminal(buf) then
-          vim.api.nvim_chan_send(chan, "\r")
+          pcall(vim.api.nvim_chan_send, chan, "\r")
         end
       end, delay)
     else
       if M.is_alive_terminal(buf) then
-        vim.api.nvim_chan_send(chan, "\r")
+        pcall(vim.api.nvim_chan_send, chan, "\r")
       end
     end
   end
+  return ok
 end
 
 function M.send_text(text, opts)

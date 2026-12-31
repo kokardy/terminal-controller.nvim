@@ -8,6 +8,9 @@ local function cleanup_jobs()
   for _, job in ipairs(active_jobs) do
     pcall(vim.fn.jobstop, job)
   end
+  if #active_jobs > 0 then
+    pcall(vim.fn.jobwait, active_jobs, 1000)
+  end
   active_jobs = {}
 end
 
@@ -170,11 +173,16 @@ end)
 add_test("non-canonical PTY with bracketed paste wraps multiline text", function()
   tc.setup({})
   local out = new_tmpfile()
-  local text = "line1\nline2"
+  local text = "line1\n\tline2"
   local expected = "\27[200~" .. text .. "\27[201~"
-  local buf = spawn_terminal({
-    "python3", "-c",
-    string.format([[
+  local orig_tpf = vim.o.termpastefilter
+  vim.o.termpastefilter = "BS,HT,ESC,DEL"
+  vim.fn.setreg('"', "keep-reg")
+
+  local ok, err = pcall(function()
+    local buf = spawn_terminal({
+      "python3", "-c",
+      string.format([[
 import os, sys, termios, time
 fd = sys.stdin.fileno()
 attrs = termios.tcgetattr(fd)
@@ -192,13 +200,76 @@ with open(%q, "wb") as f:
     f.write(buf)
 time.sleep(5)
 ]], #expected, out),
-  })
-  wait_for_buf_pattern(buf, "READY")
-  assert(not terminal.is_canonical_pty(vim.bo[buf].channel), "expected PTY to be non-canonical")
-  terminal.send_text_to_buf(buf, text, false)
-  local got = wait_for_file_size(out, #expected)
+    })
+    wait_for_buf_pattern(buf, "READY")
+    assert(not terminal.is_canonical_pty(vim.bo[buf].channel), "expected PTY to be non-canonical")
+    assert(terminal.send_text_to_buf(buf, text, false), "send_text_to_buf should succeed")
+    local got = wait_for_file_size(out, #expected)
+    assert_eq(got, expected, "non-canonical wrapped payload")
+    assert_eq(vim.fn.getreg('"'), "keep-reg", "unnamed register preserved")
+    assert_eq(vim.o.termpastefilter, "BS,HT,ESC,DEL", "termpastefilter restored")
+  end)
+
   os.remove(out)
-  assert_eq(got, expected, "non-canonical wrapped payload")
+  vim.o.termpastefilter = orig_tpf
+  if not ok then
+    error(err, 0)
+  end
+end)
+
+-- 4b. Non-HT termpastefilter flags (e.g. ESC) remain active and non-terminal buffers are rejected
+add_test("auto bracketed paste keeps ESC filter and rejects non-terminal buffers", function()
+  tc.setup({})
+  local orig_tpf = vim.o.termpastefilter
+  local out = new_tmpfile()
+  local text = "safe\27[201~tail"
+  local expected = "\27[200~safe[201~tail\27[201~"
+
+  local ok, err = pcall(function()
+    local edit_buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(edit_buf, 0, -1, false, { "untouched" })
+    assert_eq(
+      terminal.send_text_to_buf(edit_buf, "should-not-write", false),
+      false,
+      "send_text_to_buf must reject non-terminal buffer"
+    )
+    assert_eq(vim.api.nvim_buf_get_lines(edit_buf, 0, -1, false)[1], "untouched", "non-terminal buffer unchanged")
+    vim.api.nvim_buf_delete(edit_buf, { force = true })
+
+    vim.o.termpastefilter = "BS,HT,ESC,DEL"
+    local buf = spawn_terminal({
+      "python3", "-c",
+      string.format([[
+import os, sys, termios, time
+fd = sys.stdin.fileno()
+attrs = termios.tcgetattr(fd)
+attrs[3] &= ~(termios.ICANON | termios.ECHO)
+termios.tcsetattr(fd, termios.TCSANOW, attrs)
+sys.stdout.write("\x1b[?2004hREADY\n")
+sys.stdout.flush()
+buf = b""
+while len(buf) < %d:
+    chunk = os.read(fd, 4096)
+    if not chunk:
+        break
+    buf += chunk
+with open(%q, "wb") as f:
+    f.write(buf)
+time.sleep(5)
+]], #expected, out),
+    })
+    wait_for_buf_pattern(buf, "READY")
+    assert(terminal.send_text_to_buf(buf, text, false), "send_text_to_buf should succeed")
+    local got = wait_for_file_size(out, #expected)
+    assert_eq(got, expected, "ESC stripped inside bracketed paste")
+    assert_eq(vim.o.termpastefilter, "BS,HT,ESC,DEL", "termpastefilter restored")
+  end)
+
+  os.remove(out)
+  vim.o.termpastefilter = orig_tpf
+  if not ok then
+    error(err, 0)
+  end
 end)
 
 -- 5. Explicit bracketed_paste overrides
