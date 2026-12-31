@@ -33,6 +33,7 @@ Share a tab-local sticky target between Send and Remote control, switch targets 
 ![Multi-Terminal Target Switching and Statusline demo](assets/demo-multi-terminal.gif)
 
 > Demo GIFs are generated reproducibly with [VHS](https://github.com/charmbracelet/vhs) using `./demo/generate.sh` and an offline mock TUI (`demo/mock_ai_cli.py`).
+> Prerequisites: `vhs`, `nvim` (>= 0.10.0), `python3`, `DejaVu Sans Mono` font, and optionally `ffmpeg` (for optimization when a GIF exceeds 1 MB).
 
 ## Requirements
 

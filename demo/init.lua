@@ -51,7 +51,11 @@ local function open_demo_term(bin_name, mode, label)
   vim.cmd("enew")
   local buf = vim.api.nvim_get_current_buf()
   ---@diagnostic disable-next-line: deprecated
-  vim.fn.termopen({ demo_dir .. "/bin/" .. bin_name, "--mode", mode })
+  local job_id = vim.fn.termopen({ demo_dir .. "/bin/" .. bin_name, "--mode", mode })
+  if job_id <= 0 then
+    vim.notify(string.format("Failed to start demo terminal: %s (%s)", bin_name, mode), vim.log.levels.ERROR)
+    return buf
+  end
   pcall(vim.api.nvim_buf_set_name, buf, string.format("term://demo//%d:%s", term_seq, label))
   vim.wo.number = false
   vim.wo.relativenumber = false

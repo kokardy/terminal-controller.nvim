@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Offline deterministic AI CLI mock TUI for terminal-controller.nvim demos."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import select
+import signal
 import sys
 import termios
 import tty
@@ -36,10 +39,10 @@ def color_for(name: str) -> str:
   return MAGENTA if "agy" in name else CYAN
 
 
-def read_byte(timeout: float = 0.05) -> bytes:
+def read_byte(timeout: float = 0.05) -> bytes | None:
   rlist, _, _ = select.select([sys.stdin.fileno()], [], [], timeout)
   if not rlist:
-    return b""
+    return None
   return os.read(sys.stdin.fileno(), 4096)
 
 
@@ -132,8 +135,10 @@ def run_send_mode(name: str, title: str) -> None:
 
   while True:
     data = read_byte()
-    if not data:
+    if data is None:
       continue
+    if data == b"":
+      break
     buf.extend(data)
     events, in_paste = parse_events(buf, in_paste, paste_buf)
     for kind, val in events:
@@ -163,13 +168,19 @@ def run_send_mode(name: str, title: str) -> None:
           draw_send_prompt(accent, staged)
 
 
-def render_remote_choices(options: list[str], selected: list[bool], cursor: int) -> None:
-  write(f"\x1b[{len(options)}A")
+def write_remote_choices(options: list[str], selected: list[bool], cursor: int) -> None:
   for idx, label in enumerate(options):
     mark = f"{GREEN}x{RESET}" if selected[idx] else " "
     pointer = f"{BOLD}{CYAN}❯{RESET}" if idx == cursor else " "
     highlight = f"{BOLD}" if idx == cursor else ""
     write(f"\x1b[2K\r{pointer} [{mark}] {highlight}{label}{RESET}\r\n")
+
+
+def render_remote_choices(options: list[str], selected: list[bool], cursor: int, at_bottom: bool) -> bool:
+  if at_bottom:
+    write(f"\x1b[{len(options)}A")
+  write_remote_choices(options, selected, cursor)
+  return True
 
 
 def run_remote_mode(name: str, title: str) -> None:
@@ -192,11 +203,8 @@ def run_remote_mode(name: str, title: str) -> None:
   ]
   selected = [True, False, False]
   cursor = 0
-  for idx, label in enumerate(options):
-    mark = f"{GREEN}x{RESET}" if selected[idx] else " "
-    pointer = f"{BOLD}{CYAN}❯{RESET}" if idx == cursor else " "
-    highlight = f"{BOLD}" if idx == cursor else ""
-    write(f"{pointer} [{mark}] {highlight}{label}{RESET}\r\n")
+  write_remote_choices(options, selected, cursor)
+  choices_at_bottom = True
 
   buf = bytearray()
   paste_buf = bytearray()
@@ -204,8 +212,10 @@ def run_remote_mode(name: str, title: str) -> None:
 
   while True:
     data = read_byte()
-    if not data:
+    if data is None:
       continue
+    if data == b"":
+      break
     buf.extend(data)
     events, in_paste = parse_events(buf, in_paste, paste_buf)
     for kind, val in events:
@@ -213,20 +223,22 @@ def run_remote_mode(name: str, title: str) -> None:
         continue
       if val == b"\x1b[B":
         cursor = (cursor + 1) % len(options)
-        render_remote_choices(options, selected, cursor)
+        choices_at_bottom = render_remote_choices(options, selected, cursor, choices_at_bottom)
       elif val == b"\x1b[A":
         cursor = (cursor - 1) % len(options)
-        render_remote_choices(options, selected, cursor)
+        choices_at_bottom = render_remote_choices(options, selected, cursor, choices_at_bottom)
       elif val == b" ":
         selected[cursor] = not selected[cursor]
-        render_remote_choices(options, selected, cursor)
+        choices_at_bottom = render_remote_choices(options, selected, cursor, choices_at_bottom)
       elif val in (b"\r", b"\n"):
         chosen = [opt for opt, on in zip(options, selected) if on]
         summary = ", ".join(chosen) if chosen else "none"
         write(f"\r\n{GREEN}✔ Confirmed:{RESET} {summary}\r\n")
         write(f"{DIM}  Ready to scroll output with j/k, C-u/d, G{RESET}\r\n")
+        choices_at_bottom = False
       elif val == b"\x03":
         write(f"\r\n{DIM}[interrupted]{RESET}\r\n")
+        choices_at_bottom = False
 
 
 def run_multi_mode(name: str, title: str) -> None:
@@ -245,8 +257,10 @@ def run_multi_mode(name: str, title: str) -> None:
 
   while True:
     data = read_byte()
-    if not data:
+    if data is None:
       continue
+    if data == b"":
+      break
     buf.extend(data)
     events, in_paste = parse_events(buf, in_paste, paste_buf)
     for kind, val in events:
@@ -268,6 +282,10 @@ def run_multi_mode(name: str, title: str) -> None:
           write(f"{BOLD}{accent}>{RESET} {DIM}idle{RESET}")
 
 
+def _handle_sigterm(_signum, _frame) -> None:
+  raise SystemExit(0)
+
+
 def main() -> int:
   parser = argparse.ArgumentParser()
   parser.add_argument("--name", default="claude")
@@ -275,6 +293,11 @@ def main() -> int:
   parser.add_argument("--title", default="")
   args = parser.parse_args()
 
+  if not sys.stdin.isatty():
+    sys.stderr.write("mock_ai_cli.py requires an interactive TTY\n")
+    return 1
+
+  signal.signal(signal.SIGTERM, _handle_sigterm)
   title = args.title or ("Refactor session" if "claude" in args.name else "Review session")
   fd = sys.stdin.fileno()
   old_attrs = termios.tcgetattr(fd)
@@ -286,11 +309,17 @@ def main() -> int:
       run_multi_mode(args.name, title)
     else:
       run_send_mode(args.name, title)
-  except (KeyboardInterrupt, EOFError, BrokenPipeError):
+  except (KeyboardInterrupt, EOFError, BrokenPipeError, SystemExit):
     pass
   finally:
-    termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
-    write(BP_OFF)
+    try:
+      termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+    except (OSError, termios.error):
+      pass
+    try:
+      write(BP_OFF)
+    except OSError:
+      pass
   return 0
 
 

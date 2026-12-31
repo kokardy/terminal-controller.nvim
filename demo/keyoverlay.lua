@@ -74,8 +74,14 @@ local function stop_timer(t)
   end
 end
 
+local function sanitize_single_line(s)
+  return (tostring(s):gsub("[\r\n]", " "))
+end
+
 function M.show(key_label, desc)
-  local text = desc and string.format(" %s  %s ", key_label, desc) or string.format(" %s ", key_label)
+  local safe_key = sanitize_single_line(key_label)
+  local text = desc and string.format(" %s  %s ", safe_key, sanitize_single_line(desc))
+      or string.format(" %s ", safe_key)
   local target_buf = ensure_buf()
   vim.bo[target_buf].modifiable = true
   vim.api.nvim_buf_set_lines(target_buf, 0, -1, false, { text })
@@ -107,12 +113,18 @@ function M.show(key_label, desc)
   end
 
   stop_timer(clear_timer)
-  clear_timer = vim.uv.new_timer()
-  if clear_timer then
-    clear_timer:start(
+  local timer = vim.uv.new_timer()
+  clear_timer = timer
+  if timer then
+    timer:start(
       2200,
       0,
       vim.schedule_wrap(function()
+        if clear_timer ~= timer then
+          return
+        end
+        clear_timer = nil
+        stop_timer(timer)
         close_win()
       end)
     )
@@ -129,12 +141,16 @@ end
 
 local function schedule_pending_reset()
   stop_timer(pending_timer)
-  pending_timer = vim.uv.new_timer()
-  if pending_timer then
-    pending_timer:start(
+  local timer = vim.uv.new_timer()
+  pending_timer = timer
+  if timer then
+    timer:start(
       1200,
       0,
       vim.schedule_wrap(function()
+        if pending_timer ~= timer then
+          return
+        end
         reset_pending()
       end)
     )
@@ -153,7 +169,7 @@ local function format_fallback_key(k)
   elseif #k == 1 and string.byte(k) < 32 then
     return string.format("<C-%s>", string.char(string.byte(k) + 96))
   end
-  return k
+  return vim.fn.keytrans(k)
 end
 
 local function handle_key(typed, is_remote)
@@ -240,6 +256,10 @@ local function handle_key(typed, is_remote)
     return
   end
 
+  if pending ~= "" then
+    reset_pending()
+  end
+
   local entry = NORMAL_LABELS[typed]
   if entry then
     show(entry[1], entry[2])
@@ -251,6 +271,14 @@ end
 function M.setup()
   vim.api.nvim_set_hl(0, "DemoKeyOverlay", { fg = "#cdd6f4", bg = "#313244", bold = true })
   vim.api.nvim_set_hl(0, "DemoKeyOverlayBorder", { fg = "#89b4fa", bg = "#313244" })
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    callback = function()
+      reset_pending()
+      stop_timer(clear_timer)
+      clear_timer = nil
+      close_win()
+    end,
+  })
   vim.on_key(function(_, typed)
     if typed == "" then
       return
