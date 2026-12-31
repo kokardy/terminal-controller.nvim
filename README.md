@@ -12,6 +12,29 @@ Send visual selections and remotely control existing Neovim `:terminal` buffers 
   - Paste and submit (delayed `<CR>`)
 - **Terminal Remote Control mode**: Opens a compact floating key-guide window showing the target index/total (e.g., `Target: [12] claude (1/2)`) so you can send raw key sequences (arrows, `<CR>`, `<Space>`, `<Tab>`, `<S-Tab>`, `1`-`9`, `<Esc>`, `<C-c>`) and scroll the target terminal window (`j`/`k`, `<C-u>`/`<C-d>`, `<C-b>`/`<C-f>`, `gg`/`G`) while staying in your editing workflow.
 
+## Demo
+
+### Visual Send & Submit (`<Leader>s` / `<Leader>S`)
+
+Select lines in Visual mode and paste them into the target terminal without leaving your editor (`<Leader>s` pastes only; `<Leader>S` pastes and submits).
+
+![Visual Send and Submit demo](assets/demo-send.gif)
+
+### Terminal Remote Control & Scroll (`<Leader>tr`)
+
+Toggle the floating remote control window to navigate interactive prompts (`J`/`K`, `<Space>`, `<CR>`), scroll terminal output (`<C-u>`, `k`, `G`), and exit (`q`).
+
+![Terminal Remote Control and Scroll demo](assets/demo-remote.gif)
+
+### Multi-Terminal Target Switching & Statusline (`<Leader>ts` / `s`)
+
+Share a tab-local sticky target between Send and Remote control, switch targets via `<Leader>ts` or `s` in Remote mode, and track the active target in `'statusline'`.
+
+![Multi-Terminal Target Switching and Statusline demo](assets/demo-multi-terminal.gif)
+
+> Demo GIFs are generated reproducibly with [VHS](https://github.com/charmbracelet/vhs) using `./demo/generate.sh` and an offline mock TUI (`demo/mock_ai_cli.py`).
+> Prerequisites: `vhs`, `nvim` (>= 0.10.0), `python3`, `DejaVu Sans Mono` font, and optionally `ffmpeg` (for optimization when a GIF exceeds 1 MB).
+
 ## Requirements
 
 - Neovim >= 0.10.0

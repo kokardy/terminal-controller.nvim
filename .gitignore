@@ -18,3 +18,7 @@ luacov.report.out
 *.rock
 .repro/
 .tests/
+
+# Python (demo mock TUI)
+__pycache__/
+*.pyc
