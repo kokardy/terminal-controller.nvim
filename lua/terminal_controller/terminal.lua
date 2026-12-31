@@ -1,6 +1,104 @@
 local config = require("terminal_controller.config")
 
+local AUGROUP_NAME = "TerminalControllerTarget"
+local PREVIEW_MAX_CHARS = 40
+local PREVIEW_SCAN_LINES = 200
+
+local tab_targets = {}
+local autocmd_registered = false
+
 local M = {}
+
+local function resolve_tabpage(tabpage)
+  if tabpage == nil or tabpage == 0 then
+    return vim.api.nvim_get_current_tabpage()
+  end
+  return tabpage
+end
+
+local function target_mode()
+  local target_cfg = config.get().target
+  if type(target_cfg) == "table" and target_cfg.mode == "prompt" then
+    return "prompt"
+  end
+  return "sticky"
+end
+
+local function ensure_tab_cleanup_autocmd()
+  if autocmd_registered then
+    return
+  end
+  autocmd_registered = true
+  local group = vim.api.nvim_create_augroup(AUGROUP_NAME, { clear = true })
+  vim.api.nvim_create_autocmd("TabClosed", {
+    group = group,
+    callback = function()
+      for tp in pairs(tab_targets) do
+        if not vim.api.nvim_tabpage_is_valid(tp) then
+          tab_targets[tp] = nil
+        end
+      end
+    end,
+  })
+end
+
+local function emit_target_changed(tabpage, buf, prev_buf)
+  if buf == prev_buf then
+    return
+  end
+  pcall(vim.cmd.redrawstatus)
+  pcall(vim.api.nvim_exec_autocmds, "User", {
+    pattern = "TerminalControllerTargetChanged",
+    modeline = false,
+    data = {
+      tabpage = tabpage,
+      buf = buf,
+      prev_buf = prev_buf,
+    },
+  })
+end
+
+local function normalize_and_truncate(text, max_chars)
+  if type(text) ~= "string" then
+    return nil
+  end
+  local normalized = vim.trim((text:gsub("%s+", " ")))
+  if normalized == "" then
+    return nil
+  end
+  max_chars = max_chars or PREVIEW_MAX_CHARS
+  if vim.fn.strchars(normalized) > max_chars then
+    return vim.fn.strcharpart(normalized, 0, max_chars - 3) .. "..."
+  end
+  return normalized
+end
+
+local function last_non_empty_line(buf)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local line_count = vim.api.nvim_buf_line_count(buf)
+  local start_line = math.max(0, line_count - PREVIEW_SCAN_LINES)
+  local lines = vim.api.nvim_buf_get_lines(buf, start_line, line_count, false)
+  for i = #lines, 1, -1 do
+    local normalized = normalize_and_truncate(lines[i], PREVIEW_MAX_CHARS)
+    if normalized then
+      return normalized
+    end
+  end
+  return nil
+end
+
+local function terminal_title(buf)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local ok, raw_title = pcall(vim.api.nvim_buf_get_var, buf, "term_title")
+  if not ok then
+    return nil
+  end
+  return normalize_and_truncate(raw_title, PREVIEW_MAX_CHARS)
+end
 
 function M.is_alive_terminal(buf)
   if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
@@ -24,11 +122,16 @@ function M.is_priority_terminal(buf)
   return false
 end
 
-function M.collect_visible_terminals()
+function M.collect_visible_terminals(tabpage)
+  tabpage = resolve_tabpage(tabpage)
+  if not vim.api.nvim_tabpage_is_valid(tabpage) then
+    return {}, {}, {}
+  end
+
   local visible_priority, visible_other = {}, {}
   local seen = {}
 
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
     local buf = vim.api.nvim_win_get_buf(win)
     if not seen[buf] and M.is_alive_terminal(buf) then
       seen[buf] = true
@@ -43,39 +146,8 @@ function M.collect_visible_terminals()
   return visible_priority, visible_other, seen
 end
 
-function M.find_target_terminals(opts)
-  opts = opts or {}
-  local visible_priority, visible_other, seen = M.collect_visible_terminals()
-
-  if #visible_priority > 0 then
-    return visible_priority
-  end
-  if #visible_other > 0 then
-    return visible_other
-  end
-  if opts.visible_only then
-    return {}
-  end
-
-  local hidden_priority, hidden_other = {}, {}
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if not seen[buf] and M.is_alive_terminal(buf) then
-      if M.is_priority_terminal(buf) then
-        table.insert(hidden_priority, buf)
-      else
-        table.insert(hidden_other, buf)
-      end
-    end
-  end
-
-  if #hidden_priority > 0 then
-    return hidden_priority
-  end
-  return hidden_other
-end
-
-function M.find_all_visible_terminals()
-  local visible_priority, visible_other = M.collect_visible_terminals()
+function M.find_all_visible_terminals(tabpage)
+  local visible_priority, visible_other = M.collect_visible_terminals(tabpage)
   local all = {}
   for _, buf in ipairs(visible_priority) do
     table.insert(all, buf)
@@ -86,8 +158,17 @@ function M.find_all_visible_terminals()
   return all
 end
 
-function M.find_target_win(buf)
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+function M.find_target_terminals(opts)
+  opts = opts or {}
+  return M.find_all_visible_terminals(opts.tabpage)
+end
+
+function M.find_target_win(buf, tabpage)
+  tabpage = resolve_tabpage(tabpage)
+  if not vim.api.nvim_tabpage_is_valid(tabpage) then
+    return nil
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
     if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
       return win
     end
@@ -95,8 +176,285 @@ function M.find_target_win(buf)
   return nil
 end
 
-function M.format_terminal_item(buf)
-  return string.format("[%d] %s", buf, vim.api.nvim_buf_get_name(buf))
+function M.is_visible_alive_terminal(buf, tabpage)
+  if buf == nil then
+    return false
+  end
+  return M.is_alive_terminal(buf) and M.find_target_win(buf, tabpage) ~= nil
+end
+
+function M.get_target(tabpage)
+  tabpage = resolve_tabpage(tabpage)
+  local buf = tab_targets[tabpage]
+  if buf and M.is_visible_alive_terminal(buf, tabpage) then
+    return buf
+  end
+  return nil
+end
+
+function M.get_target_info(tabpage)
+  tabpage = resolve_tabpage(tabpage)
+  local buf = M.get_target(tabpage)
+  if not buf then
+    return nil
+  end
+
+  local all = M.find_all_visible_terminals(tabpage)
+  local index = nil
+  for i, b in ipairs(all) do
+    if b == buf then
+      index = i
+      break
+    end
+  end
+
+  local win = M.find_target_win(buf, tabpage)
+  return {
+    buf = buf,
+    short_name = M.short_terminal_name(buf),
+    win = win,
+    winnr = win and vim.api.nvim_win_get_number(win) or nil,
+    index = index,
+    total = #all,
+    is_priority = M.is_priority_terminal(buf),
+  }
+end
+
+function M.statusline(tabpage)
+  local info = M.get_target_info(tabpage)
+  if not info then
+    return ""
+  end
+  if info.total > 1 and info.index then
+    return string.format("[TC: %d %s (%d/%d)]", info.buf, info.short_name, info.index, info.total)
+  end
+  return string.format("[TC: %d %s]", info.buf, info.short_name)
+end
+
+function M.set_target(buf, opts)
+  opts = opts or {}
+  local tabpage = resolve_tabpage(opts.tabpage)
+  if buf == nil then
+    buf = vim.api.nvim_get_current_buf()
+  end
+
+  if not M.is_alive_terminal(buf) then
+    if not opts.silent then
+      vim.notify("Target must be an active terminal buffer", vim.log.levels.WARN)
+    end
+    return false
+  end
+
+  if not M.find_target_win(buf, tabpage) then
+    if not opts.silent then
+      vim.notify("Target terminal window is not visible in current tab", vim.log.levels.WARN)
+    end
+    return false
+  end
+
+  ensure_tab_cleanup_autocmd()
+  local prev = tab_targets[tabpage]
+  tab_targets[tabpage] = buf
+  emit_target_changed(tabpage, buf, prev)
+
+  if not opts.silent then
+    vim.notify(
+      string.format("Target terminal set to [%d] %s", buf, M.short_terminal_name(buf)),
+      vim.log.levels.INFO
+    )
+  end
+  return true
+end
+
+function M.clear_target(tabpage, opts)
+  opts = opts or {}
+  tabpage = resolve_tabpage(tabpage)
+  local prev = tab_targets[tabpage]
+  if prev == nil then
+    return false
+  end
+
+  tab_targets[tabpage] = nil
+  emit_target_changed(tabpage, nil, prev)
+
+  if not opts.silent then
+    vim.notify("Target terminal cleared", vim.log.levels.INFO)
+  end
+  return true
+end
+
+function M.get_terminal_item_info(buf, tabpage)
+  tabpage = resolve_tabpage(tabpage)
+  local win = M.find_target_win(buf, tabpage)
+  local winnr = win and vim.api.nvim_win_get_number(win) or nil
+  local win_pos = nil
+  if win and vim.api.nvim_win_is_valid(win) then
+    local ok, pos = pcall(vim.api.nvim_win_get_position, win)
+    if ok then
+      win_pos = pos
+    end
+  end
+
+  return {
+    buf = buf,
+    is_active = tab_targets[tabpage] == buf and M.is_visible_alive_terminal(buf, tabpage),
+    is_priority = M.is_priority_terminal(buf),
+    short_name = M.short_terminal_name(buf),
+    win = win,
+    winnr = winnr,
+    win_pos = win_pos,
+    title = terminal_title(buf),
+    last_line = last_non_empty_line(buf),
+  }
+end
+
+function M.format_terminal_item(buf, opts)
+  local info = M.get_terminal_item_info(buf, opts and opts.tabpage)
+  local target_cfg = config.get().target
+  if type(target_cfg) == "table" and type(target_cfg.format_item) == "function" then
+    return target_cfg.format_item(buf, info)
+  end
+
+  local marker = info.is_active and "* " or "  "
+  local label = string.format("%s[%d] %s", marker, buf, info.short_name)
+  if info.winnr then
+    label = string.format("%s (win#%d)", label, info.winnr)
+  end
+
+  local raw_title_ok, raw_title = pcall(vim.api.nvim_buf_get_var, buf, "term_title")
+  local raw_title_norm = (raw_title_ok and type(raw_title) == "string") and vim.trim((raw_title:gsub("%s+", " "))) or nil
+  local full_name = vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) or ""
+  local is_default_title = not raw_title_norm
+    or raw_title_norm == ""
+    or raw_title_norm == full_name
+    or raw_title_norm == info.short_name
+    or raw_title_norm:match("^term://") ~= nil
+
+  local preview = nil
+  if info.title and not is_default_title then
+    preview = info.title
+  elseif info.last_line then
+    preview = info.last_line
+  end
+  if preview then
+    label = label .. " - " .. preview
+  end
+  return label
+end
+
+function M.resolve_target(opts, callback)
+  opts = opts or {}
+  local tabpage = resolve_tabpage(opts.tabpage)
+  local mode = target_mode()
+  local cleared_prev = false
+
+  if mode ~= "prompt" then
+    local stored = tab_targets[tabpage]
+    if stored ~= nil then
+      if M.is_visible_alive_terminal(stored, tabpage) then
+        callback(stored)
+        return
+      end
+      local was_alive = M.is_alive_terminal(stored)
+      tab_targets[tabpage] = nil
+      emit_target_changed(tabpage, nil, stored)
+      cleared_prev = true
+      if was_alive then
+        vim.notify(
+          string.format("Previous target terminal [%d] is no longer visible; target cleared", stored),
+          vim.log.levels.INFO
+        )
+      else
+        vim.notify(
+          string.format("Previous target terminal [%d] has exited; target cleared", stored),
+          vim.log.levels.INFO
+        )
+      end
+    end
+  end
+
+  local visible_priority, visible_other = M.collect_visible_terminals(tabpage)
+  local all = {}
+  for _, buf in ipairs(visible_priority) do
+    table.insert(all, buf)
+  end
+  for _, buf in ipairs(visible_other) do
+    table.insert(all, buf)
+  end
+
+  if #all == 0 then
+    vim.notify("No visible active terminal buffer found", vim.log.levels.WARN)
+    return
+  end
+
+  if #all == 1 then
+    if mode ~= "prompt" then
+      M.set_target(all[1], { tabpage = tabpage, silent = not cleared_prev })
+    end
+    callback(all[1])
+    return
+  end
+
+  if mode ~= "prompt" and #visible_priority == 1 then
+    M.set_target(visible_priority[1], { tabpage = tabpage, silent = false })
+    callback(visible_priority[1])
+    return
+  end
+
+  vim.ui.select(all, {
+    prompt = opts.prompt or "Select target terminal:",
+    format_item = function(buf)
+      return M.format_terminal_item(buf, { tabpage = tabpage })
+    end,
+  }, function(choice)
+    if not choice then
+      return
+    end
+    if not M.is_visible_alive_terminal(choice, tabpage) then
+      vim.notify("Selected terminal is no longer visible or active", vim.log.levels.WARN)
+      return
+    end
+    if mode ~= "prompt" then
+      M.set_target(choice, { tabpage = tabpage, silent = false })
+    end
+    callback(choice)
+  end)
+end
+
+function M.select_target(opts)
+  opts = opts or {}
+  local tabpage = resolve_tabpage(opts.tabpage)
+  local all = M.find_all_visible_terminals(tabpage)
+
+  if #all == 0 then
+    vim.notify("No visible active terminal buffer found", vim.log.levels.WARN)
+    return
+  end
+
+  if #all == 1 then
+    if M.set_target(all[1], { tabpage = tabpage, silent = opts.silent }) and type(opts.on_select) == "function" then
+      opts.on_select(all[1])
+    end
+    return
+  end
+
+  vim.ui.select(all, {
+    prompt = opts.prompt or "Select target terminal:",
+    format_item = function(buf)
+      return M.format_terminal_item(buf, { tabpage = tabpage })
+    end,
+  }, function(choice)
+    if not choice then
+      return
+    end
+    if not M.is_visible_alive_terminal(choice, tabpage) then
+      vim.notify("Selected terminal is no longer visible or active", vim.log.levels.WARN)
+      return
+    end
+    if M.set_target(choice, { tabpage = tabpage, silent = opts.silent }) and type(opts.on_select) == "function" then
+      opts.on_select(choice)
+    end
+  end)
 end
 
 function M.short_terminal_name(buf)
@@ -205,22 +563,9 @@ function M.send_text(text, opts)
     return
   end
 
-  local targets = M.find_target_terminals()
-  if #targets == 0 then
-    vim.notify("No active terminal buffer found", vim.log.levels.WARN)
-    return
-  elseif #targets == 1 then
-    M.send_text_to_buf(targets[1], text, opts.submit, opts)
-  else
-    vim.ui.select(targets, {
-      prompt = "Select target terminal:",
-      format_item = M.format_terminal_item,
-    }, function(choice)
-      if choice then
-        M.send_text_to_buf(choice, text, opts.submit, opts)
-      end
-    end)
-  end
+  M.resolve_target({ prompt = "Select target terminal:" }, function(target_buf)
+    M.send_text_to_buf(target_buf, text, opts.submit, opts)
+  end)
 end
 
 function M.send_selection(opts)

@@ -33,14 +33,26 @@ end
 local function build_guide_lines(target_buf)
   local remote_cfg = config.get().remote
   local short_name = terminal.short_terminal_name(target_buf)
+  local all = terminal.find_all_visible_terminals()
+  local index = nil
+  for i, buf in ipairs(all) do
+    if buf == target_buf then
+      index = i
+      break
+    end
+  end
+  local context = { index = index, total = #all }
   local custom = remote_cfg.guide_lines
   if type(custom) == "function" then
-    return custom(target_buf, short_name)
+    return custom(target_buf, short_name, context)
   elseif type(custom) == "table" then
     return vim.deepcopy(custom)
   end
+  local header = (index and #all > 0)
+      and string.format(" Target: [%d] %s (%d/%d)", target_buf, short_name, index, #all)
+    or string.format(" Target: [%d] %s", target_buf, short_name)
   return {
-    string.format(" Target: [%d] %s", target_buf, short_name),
+    header,
     " Arrows/hl/JK:Move  Enter:Confirm  Space:Toggle  1-9:Num",
     " j/k,C-e/y:Line  C-u/d:Half  C-b/f:Page  G/gg:Bot/Top",
     " Tab/S-Tab:Cycle  e:Esc  C-c:Int  s:Switch  q/Esc:Quit",
@@ -152,8 +164,13 @@ local function setup_remote_keymaps(guide_buf)
         format_item = terminal.format_terminal_item,
       }, function(choice)
         if choice then
+          local target_cfg = config.get().target
+          local mode = (type(target_cfg) == "table" and target_cfg.mode) or "sticky"
+          if mode ~= "prompt" then
+            terminal.set_target(choice, { silent = false })
+          end
           M.open_remote(choice, saved_prev_win)
-        elseif terminal.is_alive_terminal(saved_target) then
+        elseif terminal.is_visible_alive_terminal(saved_target) then
           M.open_remote(saved_target, saved_prev_win)
         end
       end)
@@ -237,22 +254,9 @@ function M.start_remote()
   end
 
   local prev_win = vim.api.nvim_get_current_win()
-  local targets = terminal.find_target_terminals({ visible_only = true })
-  if #targets == 0 then
-    vim.notify("No visible active terminal buffer found", vim.log.levels.WARN)
-    return
-  elseif #targets == 1 then
-    M.open_remote(targets[1], prev_win)
-  else
-    vim.ui.select(targets, {
-      prompt = "Select terminal to control:",
-      format_item = terminal.format_terminal_item,
-    }, function(choice)
-      if choice then
-        M.open_remote(choice, prev_win)
-      end
-    end)
-  end
+  terminal.resolve_target({ prompt = "Select terminal to control:" }, function(choice)
+    M.open_remote(choice, prev_win)
+  end)
 end
 
 return M

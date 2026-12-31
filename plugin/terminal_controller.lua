@@ -22,3 +22,14 @@ vim.api.nvim_create_user_command("TerminalControllerRemote", function()
 end, {
   desc = "Toggle terminal remote control mode",
 })
+
+vim.api.nvim_create_user_command("TerminalControllerSelect", function(cmd)
+  if cmd.bang then
+    require("terminal_controller").set_target()
+  else
+    require("terminal_controller").select_target()
+  end
+end, {
+  bang = true,
+  desc = "Select target terminal (with !, set current terminal immediately)",
+})

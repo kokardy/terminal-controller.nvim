@@ -2,6 +2,10 @@ local M = {}
 
 M.defaults = {
   priority_patterns = { "claude", "agy" },
+  target = {
+    mode = "sticky",
+    format_item = nil,
+  },
   send = {
     bracketed_paste = "auto",
     submit_delay_ms = 150,
@@ -63,6 +67,7 @@ M.defaults = {
     send = "<Leader>s",
     send_submit = "<Leader>S",
     remote = "<Leader>tr",
+    select = "<Leader>ts",
   },
 }
 
@@ -74,6 +79,10 @@ function M.setup(opts)
 
   if opts.priority_patterns ~= nil then
     merged.priority_patterns = vim.deepcopy(opts.priority_patterns)
+  end
+
+  if type(opts.target) == "table" and opts.target.format_item ~= nil then
+    merged.target.format_item = opts.target.format_item
   end
 
   if type(opts.remote) == "table" then

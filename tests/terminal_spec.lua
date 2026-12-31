@@ -309,6 +309,430 @@ time.sleep(5)
   assert_eq(cursor[2], 4, "cursor col changed")
 end)
 
+local function spawn_visible_terminal(cmd, split_cmd)
+  local prev_win = vim.api.nvim_get_current_win()
+  vim.cmd(split_cmd or "vsplit")
+  local win = vim.api.nvim_get_current_win()
+  vim.cmd("enew")
+  local buf = vim.api.nvim_get_current_buf()
+  local job = vim.fn.termopen(cmd)
+  assert(job and job > 0, "failed to start visible terminal job")
+  table.insert(active_jobs, job)
+  vim.api.nvim_set_current_win(prev_win)
+  return buf, win, job
+end
+
+local function wait_for_buf_plain(buf, needle, timeout_ms)
+  timeout_ms = timeout_ms or 5000
+  local ok = vim.wait(timeout_ms, function()
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return false
+    end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    return table.concat(lines, "\n"):find(needle, 1, true) ~= nil
+  end, 20)
+  if not ok then
+    local lines = vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_lines(buf, 0, -1, false) or {}
+    error("timed out waiting for text: " .. needle .. "\nbuffer contents:\n" .. table.concat(lines, "\n"))
+  end
+end
+
+local function spawn_labeled_terminal(label, split_cmd)
+  local cmd = string.format("printf 'READY\\n'; printf '%%s\\n' %q; sleep 30 # %s", label, label)
+  local buf, win, job = spawn_visible_terminal(cmd, split_cmd)
+  wait_for_buf_plain(buf, label)
+  return buf, win, job
+end
+
+local function spawn_capture_terminal(label, out_path, split_cmd)
+  local script = string.format(
+    [[stty -icanon -echo; printf "READY\n"; dd bs=1 count=4096 >> %q 2>/dev/null]],
+    out_path
+  )
+  local cmd = { "sh", "-c", script, label }
+  local buf, win, job = spawn_visible_terminal(cmd, split_cmd)
+  wait_for_buf_pattern(buf, "READY")
+  return buf, win, job
+end
+
+local function reset_layout()
+  pcall(tc.close_remote, true)
+  pcall(vim.cmd, "tabonly!")
+  pcall(vim.cmd, "only!")
+  pcall(vim.cmd, "enew!")
+  tc.clear_target(nil, { silent = true })
+  tc.setup({})
+end
+
+local function with_mocks(fn)
+  local orig_select = vim.ui.select
+  local orig_notify = vim.notify
+  local state = {
+    select_calls = {},
+    notifications = {},
+    next_choice = nil,
+  }
+  vim.ui.select = function(items, opts, on_choice)
+    local labels = {}
+    for _, item in ipairs(items) do
+      table.insert(labels, opts and opts.format_item and opts.format_item(item) or tostring(item))
+    end
+    table.insert(state.select_calls, { items = items, opts = opts, labels = labels })
+    local choice = state.next_choice
+    if type(choice) == "function" then
+      choice = choice(items, opts)
+    end
+    on_choice(choice)
+  end
+  vim.notify = function(msg, level)
+    table.insert(state.notifications, { msg = msg, level = level })
+  end
+  local ok, err = pcall(fn, state)
+  vim.ui.select = orig_select
+  vim.notify = orig_notify
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local function has_notification(notifications, pattern, level)
+  for _, n in ipairs(notifications) do
+    local level_ok = (level == nil) or (n.level == level)
+    if level_ok and n.msg:find(pattern, 1, true) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
+-- 7. sticky mode initial resolution: 1 visible, 1 priority among multiple, 0 priority, 2 priority
+add_test("sticky mode resolves initial target based on visibility and priority_patterns", function()
+  reset_layout()
+  with_mocks(function(m)
+    -- Case A: 1 visible non-priority terminal -> auto-select & store
+    local other1 = spawn_labeled_terminal("zsh-one")
+    local chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(chosen, other1, "single visible terminal auto-selected")
+    assert_eq(tc.get_target(), other1, "single visible terminal stored")
+    assert_eq(#m.select_calls, 0, "no select prompt for single terminal")
+
+    -- Case B: 2 visible (1 priority + 1 other) -> auto-select single priority & store
+    tc.clear_target(nil, { silent = true })
+    local prio1 = spawn_labeled_terminal("claude-one")
+    chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(chosen, prio1, "unique priority terminal auto-selected")
+    assert_eq(tc.get_target(), prio1, "unique priority terminal stored")
+    assert_eq(#m.select_calls, 0, "no select prompt for unique priority terminal")
+
+    -- Case C: 2 priority + 1 other -> prompt with all 3 (priority first)
+    tc.clear_target(nil, { silent = true })
+    local prio2 = spawn_labeled_terminal("agy-two")
+    m.next_choice = other1
+    chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(#m.select_calls, 1, "prompt opened for 2 priority terminals")
+    assert_eq(#m.select_calls[1].items, 3, "all visible terminals included")
+    assert(m.select_calls[1].items[1] == prio1 or m.select_calls[1].items[1] == prio2, "first item priority")
+    assert(m.select_calls[1].items[2] == prio1 or m.select_calls[1].items[2] == prio2, "second item priority")
+    assert_eq(m.select_calls[1].items[3], other1, "non-priority terminal placed after priority")
+    assert_eq(chosen, other1, "user choice returned")
+    assert_eq(tc.get_target(), other1, "user choice stored")
+  end)
+
+  -- Case D: 0 priority + 2 other -> prompt
+  reset_layout()
+  with_mocks(function(m)
+    local o1 = spawn_labeled_terminal("shell-a")
+    local o2 = spawn_labeled_terminal("shell-b")
+    m.next_choice = o2
+    local chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(#m.select_calls, 1, "prompt opened for 2 non-priority terminals")
+    assert_eq(#m.select_calls[1].items, 2, "both non-priority terminals included")
+    assert(chosen == o2 and tc.get_target() == o2, "selected non-priority terminal stored")
+    assert(o1 ~= o2, "distinct buffers")
+  end)
+end)
+
+-- 8. Subsequent send_text reuses sticky target without re-prompting
+add_test("sticky mode reuses selected target on subsequent send_text without prompting", function()
+  reset_layout()
+  local out1 = new_tmpfile()
+  local out2 = new_tmpfile()
+  with_mocks(function(m)
+    spawn_capture_terminal("shell-a", out1)
+    local t2 = spawn_capture_terminal("shell-b", out2)
+    m.next_choice = t2
+
+    tc.send_text("first", { submit = false, bracketed_paste = false })
+    assert_eq(#m.select_calls, 1, "first send prompts")
+    wait_for_file_size(out1, 0)
+    assert_eq(wait_for_file_size(out2, 5), "first", "first payload went to t2")
+
+    tc.send_text("second", { submit = false, bracketed_paste = false })
+    assert_eq(#m.select_calls, 1, "second send must not prompt")
+    assert_eq(wait_for_file_size(out2, 11), "firstsecond", "second payload reused t2")
+  end)
+  os.remove(out1)
+  os.remove(out2)
+end)
+
+-- 9. Stored target cleared + notified when exited or hidden in current tab
+add_test("sticky target is cleared and notified when exited or hidden", function()
+  -- Exited target
+  reset_layout()
+  with_mocks(function(m)
+    local t1, _, job1 = spawn_labeled_terminal("shell-exit")
+    local t2 = spawn_labeled_terminal("shell-keep")
+    assert(tc.set_target(t1, { silent = true }), "set target t1")
+    vim.fn.jobstop(job1)
+    local exited = vim.wait(3000, function()
+      return not terminal.is_alive_terminal(t1)
+    end, 20)
+    assert(exited, "t1 should exit")
+
+    local chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(chosen, t2, "re-resolved to remaining alive terminal")
+    assert_eq(tc.get_target(), t2, "new target stored")
+    assert(has_notification(m.notifications, "exited", vim.log.levels.INFO), "exit notification expected")
+  end)
+
+  -- Hidden target
+  reset_layout()
+  with_mocks(function(m)
+    local t1, win1 = spawn_labeled_terminal("shell-hide")
+    local t2 = spawn_labeled_terminal("shell-stay")
+    assert(tc.set_target(t1, { silent = true }), "set target t1")
+    vim.api.nvim_win_close(win1, true)
+    assert_eq(tc.get_target(), nil, "get_target returns nil while hidden")
+
+    local chosen = nil
+    terminal.resolve_target({}, function(b)
+      chosen = b
+    end)
+    assert_eq(chosen, t2, "re-resolved to remaining visible terminal")
+    assert_eq(tc.get_target(), t2, "new target stored after hidden")
+    assert(has_notification(m.notifications, "no longer visible", vim.log.levels.INFO), "hidden notification expected")
+  end)
+end)
+
+-- 10. No fallback to hidden terminal when 0 visible; explicit opts.buf still sends
+add_test("send_text does not fall back to hidden terminals but honors explicit opts.buf", function()
+  reset_layout()
+  local out = new_tmpfile()
+  local hidden_buf = spawn_terminal({
+    "sh", "-c", string.format([[stty -icanon -echo; printf "READY\n"; dd bs=1 count=4096 >> %q 2>/dev/null]], out),
+  })
+  wait_for_buf_pattern(hidden_buf, "READY")
+
+  with_mocks(function(m)
+    tc.send_text("blocked", { submit = false, bracketed_paste = false })
+    assert(
+      has_notification(m.notifications, "No visible active terminal", vim.log.levels.WARN),
+      "expected WARN notification when no visible terminal"
+    )
+    local f = io.open(out, "rb")
+    local size = 0
+    if f then
+      size = f:seek("end")
+      f:close()
+    end
+    assert_eq(size, 0, "hidden terminal must not receive fallback send")
+
+    tc.send_text("direct", { buf = hidden_buf, submit = false, bracketed_paste = false })
+    assert_eq(wait_for_file_size(out, 6), "direct", "explicit opts.buf sends to hidden terminal")
+  end)
+  os.remove(out)
+end)
+
+-- 11. Per-tab target isolation and TabClosed cleanup
+add_test("targets are isolated per tabpage and cleaned up on TabClosed", function()
+  reset_layout()
+  local tab1 = vim.api.nvim_get_current_tabpage()
+  local t1 = spawn_labeled_terminal("tab1-term")
+  assert(tc.set_target(t1, { silent = true }), "set tab1 target")
+
+  vim.cmd("tabnew")
+  local tab2 = vim.api.nvim_get_current_tabpage()
+  local t2 = spawn_labeled_terminal("tab2-term")
+  assert_eq(tc.get_target(tab2), nil, "tab2 starts without target")
+  assert(tc.set_target(t2, { silent = true }), "set tab2 target")
+
+  assert_eq(tc.get_target(tab1), t1, "tab1 target unaffected")
+  assert_eq(tc.get_target(tab2), t2, "tab2 target independent")
+
+  vim.cmd("tabclose")
+  assert_eq(vim.api.nvim_get_current_tabpage(), tab1, "returned to tab1")
+  assert_eq(tc.get_target(tab1), t1, "tab1 target retained after closing tab2")
+  assert_eq(tc.get_target(tab2), nil, "closed tab2 target cleaned up")
+end)
+
+-- 12. prompt mode always opens vim.ui.select when multiple visible
+add_test("prompt mode always prompts when multiple terminals are visible", function()
+  reset_layout()
+  tc.setup({ target = { mode = "prompt" } })
+  with_mocks(function(m)
+    local prio = spawn_labeled_terminal("claude-prompt")
+    local other = spawn_labeled_terminal("zsh-prompt")
+    m.next_choice = other
+
+    local c1, c2 = nil, nil
+    terminal.resolve_target({}, function(b)
+      c1 = b
+    end)
+    m.next_choice = prio
+    terminal.resolve_target({}, function(b)
+      c2 = b
+    end)
+
+    assert_eq(#m.select_calls, 2, "prompt mode opens select every time")
+    assert_eq(m.select_calls[1].items[1], prio, "priority terminal listed first")
+    assert_eq(m.select_calls[1].items[2], other, "non-priority terminal included")
+    assert_eq(c1, other, "first choice returned")
+    assert_eq(c2, prio, "second choice returned")
+    assert_eq(tc.get_target(), nil, "prompt mode does not persist target")
+  end)
+end)
+
+-- 13. :TerminalControllerSelect and :TerminalControllerSelect!
+add_test("TerminalControllerSelect and TerminalControllerSelect! behave as specified", function()
+  vim.cmd("runtime plugin/terminal_controller.lua")
+  reset_layout()
+  with_mocks(function(m)
+    -- 1 visible -> sets immediately
+    local t1 = spawn_labeled_terminal("sel-one")
+    vim.cmd("TerminalControllerSelect")
+    assert_eq(tc.get_target(), t1, "single visible set without prompt")
+    assert_eq(#m.select_calls, 0, "no prompt for single visible")
+
+    -- 2 visible -> always opens picker
+    local t2, win2 = spawn_labeled_terminal("sel-two")
+    m.next_choice = t2
+    vim.cmd("TerminalControllerSelect")
+    assert_eq(#m.select_calls, 1, "multiple visible opens picker")
+    assert_eq(tc.get_target(), t2, "picker selection sets target")
+
+    -- ! on non-terminal window -> WARN
+    vim.cmd("TerminalControllerSelect!")
+    assert(
+      has_notification(m.notifications, "active terminal", vim.log.levels.WARN),
+      "bang on non-terminal warns"
+    )
+    assert_eq(tc.get_target(), t2, "existing target unchanged after WARN")
+
+    -- ! on terminal window -> immediate set
+    vim.api.nvim_set_current_win(win2)
+    tc.clear_target(nil, { silent = true })
+    vim.cmd("TerminalControllerSelect!")
+    assert_eq(tc.get_target(), t2, "bang on terminal sets target immediately")
+    assert_eq(#m.select_calls, 1, "bang does not open picker")
+  end)
+end)
+
+-- 14. Focus movement does not alter sticky target
+add_test("focusing another terminal window does not change sticky target", function()
+  reset_layout()
+  local t1 = spawn_labeled_terminal("focus-one")
+  local _, win2 = spawn_labeled_terminal("focus-two")
+  assert(tc.set_target(t1, { silent = true }), "set t1 as target")
+  vim.api.nvim_set_current_win(win2)
+  assert_eq(tc.get_target(), t1, "target unchanged after moving focus to win2")
+end)
+
+-- 15. format_terminal_item default & custom formatter
+add_test("format_terminal_item includes rich metadata and supports custom formatter", function()
+  reset_layout()
+  local t1 = spawn_labeled_terminal("claude-fmt")
+  vim.b[t1].term_title = "My Custom Session"
+  assert(tc.set_target(t1, { silent = true }), "set active target")
+
+  local label = terminal.format_terminal_item(t1)
+  assert(label:find("^%* ", 1, false) ~= nil, "active marker missing: " .. label)
+  assert(label:find("%[" .. t1 .. "%]", 1, false) ~= nil, "bufnr missing: " .. label)
+  assert(label:find("win#%d+", 1, false) ~= nil, "winnr missing: " .. label)
+  assert(label:find("My Custom Session", 1, true) ~= nil, "title preview missing: " .. label)
+
+  -- Fallback to last non-empty output line when term_title is absent
+  local t2 = spawn_labeled_terminal("output-preview-line")
+  local label2 = terminal.format_terminal_item(t2)
+  assert(label2:find("^  ", 1, false) ~= nil, "inactive marker missing: " .. label2)
+  assert(label2:find("output-preview-line", 1, true) ~= nil, "last_line preview missing: " .. label2)
+
+  -- Custom formatter
+  tc.setup({
+    target = {
+      format_item = function(buf, info)
+        return string.format("CUSTOM:%d:%s:%s", buf, tostring(info.is_active), tostring(info.is_priority))
+      end,
+    },
+  })
+  assert_eq(
+    terminal.format_terminal_item(t1),
+    string.format("CUSTOM:%d:true:true", t1),
+    "custom format_item output"
+  )
+end)
+
+-- 16. statusline(), get_target_info(), clear_target(), and User autocmd
+add_test("statusline, get_target_info, clear_target, and TargetChanged autocmd work", function()
+  reset_layout()
+  local events = {}
+  local group = vim.api.nvim_create_augroup("TestTargetChanged", { clear = true })
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "TerminalControllerTargetChanged",
+    callback = function(ev)
+      table.insert(events, ev.data)
+    end,
+  })
+
+  local ok, err = pcall(function()
+    assert_eq(tc.statusline(), "", "statusline empty when unset")
+    local t1 = spawn_labeled_terminal("claude-st")
+    local t2 = spawn_labeled_terminal("zsh-st")
+
+    assert(tc.set_target(t1, { silent = true }), "set t1")
+    local info = tc.get_target_info()
+    assert(info ~= nil, "target info present")
+    assert_eq(info.buf, t1, "info.buf")
+    assert_eq(info.index, 1, "info.index")
+    assert_eq(info.total, 2, "info.total")
+    assert_eq(info.is_priority, true, "info.is_priority")
+    local sl = tc.statusline()
+    assert(sl:find("%[TC: " .. t1 .. " ", 1, false) ~= nil, "statusline format: " .. sl)
+    assert(sl:find("%(1/2%)%]$", 1, false) ~= nil, "statusline index/total: " .. sl)
+
+    assert(tc.set_target(t2, { silent = true }), "switch to t2")
+    assert(tc.clear_target(nil, { silent = true }), "clear target")
+    assert_eq(tc.statusline(), "", "statusline empty after clear")
+
+    assert_eq(#events, 3, "three target changed events emitted")
+    assert_eq(events[1].buf, t1, "first event buf")
+    assert_eq(events[2].prev_buf, t1, "second event prev_buf")
+    assert_eq(events[2].buf, t2, "second event buf")
+    assert_eq(events[3].prev_buf, t2, "third event prev_buf")
+    assert_eq(events[3].buf, nil, "third event buf cleared")
+  end)
+
+  pcall(vim.api.nvim_del_augroup_by_id, group)
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 local passed = 0
 local failed = 0
 for _, t in ipairs(tests) do

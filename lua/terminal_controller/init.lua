@@ -25,12 +25,24 @@ function M.setup(opts)
         M.start_remote()
       end, { desc = "Terminal Remote Control" })
     end
+
+    if type(cfg.keymaps.select) == "string" and cfg.keymaps.select ~= "" then
+      vim.keymap.set("n", cfg.keymaps.select, function()
+        M.select_target()
+      end, { desc = "Select target terminal" })
+    end
   end
 end
 
 M.send_selection = terminal.send_selection
 M.send_range = terminal.send_range
 M.send_text = terminal.send_text
+M.select_target = terminal.select_target
+M.set_target = terminal.set_target
+M.get_target = terminal.get_target
+M.get_target_info = terminal.get_target_info
+M.clear_target = terminal.clear_target
+M.statusline = terminal.statusline
 M.start_remote = remote.start_remote
 M.close_remote = remote.close_remote
 
