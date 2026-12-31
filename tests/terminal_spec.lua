@@ -16,6 +16,7 @@ local function spawn_terminal(cmd)
   local buf = vim.api.nvim_create_buf(false, true)
   local job
   vim.api.nvim_buf_call(buf, function()
+    ---@diagnostic disable-next-line: deprecated
     job = vim.fn.termopen(cmd)
   end)
   assert(job and job > 0, "failed to start terminal job")
@@ -315,6 +316,7 @@ local function spawn_visible_terminal(cmd, split_cmd)
   local win = vim.api.nvim_get_current_win()
   vim.cmd("enew")
   local buf = vim.api.nvim_get_current_buf()
+  ---@diagnostic disable-next-line: deprecated
   local job = vim.fn.termopen(cmd)
   assert(job and job > 0, "failed to start visible terminal job")
   table.insert(active_jobs, job)
@@ -357,9 +359,15 @@ end
 
 local function reset_layout()
   pcall(tc.close_remote, true)
-  pcall(vim.cmd, "tabonly!")
-  pcall(vim.cmd, "only!")
-  pcall(vim.cmd, "enew!")
+  pcall(function()
+    vim.cmd("tabonly!")
+  end)
+  pcall(function()
+    vim.cmd("only!")
+  end)
+  pcall(function()
+    vim.cmd("enew!")
+  end)
   tc.clear_target(nil, { silent = true })
   tc.setup({})
 end
@@ -372,6 +380,7 @@ local function with_mocks(fn)
     notifications = {},
     next_choice = nil,
   }
+  ---@diagnostic disable-next-line: duplicate-set-field
   vim.ui.select = function(items, opts, on_choice)
     local labels = {}
     for _, item in ipairs(items) do
@@ -384,6 +393,7 @@ local function with_mocks(fn)
     end
     on_choice(choice)
   end
+  ---@diagnostic disable-next-line: duplicate-set-field
   vim.notify = function(msg, level)
     table.insert(state.notifications, { msg = msg, level = level })
   end

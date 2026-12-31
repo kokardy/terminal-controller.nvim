@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Install lua-language-server
+        run: |
+          mkdir -p /tmp/luals
+          curl -fsSL https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-linux-x64.tar.gz | tar -xz -C /tmp/luals
+
+      - name: Export VIMRUNTIME
+        run: |
+          VIMRUNTIME=$(nvim --clean --headless -c "lua io.write(vim.env.VIMRUNTIME)" -c qa)
+          echo "VIMRUNTIME=${VIMRUNTIME}" >> "$GITHUB_ENV"
+
+      - name: Run LuaLS check
+        run: /tmp/luals/bin/lua-language-server --check . --checklevel=Warning --logpath=/tmp/luals-log
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Run remote_spec.lua
+        run: nvim --headless -u NONE -c "set rtp+=." -l tests/remote_spec.lua
+
+      - name: Run terminal_spec.lua
+        run: nvim --headless -u NONE -c "set rtp+=." -l tests/terminal_spec.lua

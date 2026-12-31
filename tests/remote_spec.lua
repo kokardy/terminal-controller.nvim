@@ -22,6 +22,7 @@ end
 local function open_probe_terminal()
   vim.cmd("enew")
   local term_buf = vim.api.nvim_get_current_buf()
+  ---@diagnostic disable-next-line: deprecated
   local chan = vim.fn.termopen({
     "sh",
     "-c",
@@ -141,6 +142,7 @@ local tests = {
       local win1 = vim.api.nvim_get_current_win()
       vim.cmd("enew")
       local term1 = vim.api.nvim_get_current_buf()
+      ---@diagnostic disable-next-line: deprecated
       local chan1 = vim.fn.termopen(
         string.format("stty -icanon -echo; printf 'T1READY\\n'; dd bs=1 count=4096 >> %q 2>/dev/null # claude-r1", out1)
       )
@@ -148,6 +150,7 @@ local tests = {
       local win2 = vim.api.nvim_get_current_win()
       vim.cmd("enew")
       local term2 = vim.api.nvim_get_current_buf()
+      ---@diagnostic disable-next-line: deprecated
       local chan2 = vim.fn.termopen(
         string.format("stty -icanon -echo; printf 'T2READY\\n'; dd bs=1 count=4096 >> %q 2>/dev/null # claude-r2", out2)
       )
@@ -186,8 +189,11 @@ local tests = {
         wait_file_eq(out1, "one")
 
         local info1 = tc.get_target_info()
+        assert(info1 ~= nil, "expected target info for term1")
         local select_calls = 0
+        ---@type integer|(fun(): integer)|nil
         local next_choice = term2
+        ---@diagnostic disable-next-line: duplicate-set-field
         vim.ui.select = function(items, _, on_choice)
           select_calls = select_calls + 1
           assert_eq(#items, 2, "switch picker lists both terminals")
@@ -197,6 +203,7 @@ local tests = {
             on_choice(next_choice)
           end
         end
+        ---@diagnostic disable-next-line: duplicate-set-field
         vim.notify = function() end
 
         tc.start_remote()
@@ -225,6 +232,7 @@ local tests = {
         wait_file_eq(out2, "two")
 
         local info2 = tc.get_target_info()
+        assert(info2 ~= nil, "expected target info for term2")
         assert_true(info1.index ~= info2.index, "switched target should have a different index")
         local expected2 = string.format("(%d/2)", info2.index)
         local switched_line = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
@@ -279,7 +287,9 @@ local tests = {
       vim.notify = orig_notify
       cleanup_terminal(term1, chan1, tc)
       cleanup_terminal(term2, chan2, tc)
-      pcall(vim.cmd, "only!")
+      pcall(function()
+        vim.cmd("only!")
+      end)
       tc.clear_target(nil, { silent = true })
       tc.setup({})
       if not ok then
@@ -316,6 +326,7 @@ local tests = {
         tc.close_remote(true)
 
         -- 3-arg callback with context
+        ---@type { index: number|nil, total: number }|nil
         local got_ctx = nil
         tc.setup({
           remote = {
@@ -330,7 +341,7 @@ local tests = {
           return vim.bo.filetype == "terminal_controller_remote"
         end, 20)
         assert_true(opened, "remote guide window did not open (3-arg)")
-        assert_true(got_ctx ~= nil, "expected context 3rd arg")
+        assert(got_ctx ~= nil, "expected context 3rd arg")
         assert_eq(got_ctx.index, 1, "context.index")
         assert_eq(got_ctx.total, 1, "context.total")
         local l2 = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]

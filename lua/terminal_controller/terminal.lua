@@ -91,10 +91,10 @@ end
 
 local function is_default_terminal_title(title_norm, full_name, short_name)
   return not title_norm
-    or title_norm == ""
-    or title_norm == full_name
-    or title_norm == short_name
-    or title_norm:match("^term://") ~= nil
+      or title_norm == ""
+      or title_norm == full_name
+      or title_norm == short_name
+      or title_norm:match("^term://") ~= nil
 end
 
 local function terminal_title(buf, short_name)
@@ -508,6 +508,7 @@ local function send_auto_bracketed_paste(buf, chan, text)
 
   local orig_paste = vim.paste
   local sent = false
+  ---@diagnostic disable-next-line: duplicate-set-field
   vim.paste = function()
     vim.api.nvim_chan_send(chan, text)
     sent = true
