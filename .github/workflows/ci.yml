@@ -6,15 +6,19 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
+        uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
         with:
           neovim: true
           version: stable
@@ -22,11 +26,16 @@ jobs:
       - name: Install lua-language-server
         run: |
           mkdir -p /tmp/luals
-          curl -fsSL https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-linux-x64.tar.gz | tar -xz -C /tmp/luals
+          curl -fsSL -o /tmp/luals.tar.gz \
+            https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-linux-x64.tar.gz
+          echo "a43117ea088ff99c5b312e57c2d491d5fe4d31c9014550778d95aee1e356a558  /tmp/luals.tar.gz" | sha256sum -c -
+          tar -xz -f /tmp/luals.tar.gz -C /tmp/luals
+          rm -f /tmp/luals.tar.gz
 
       - name: Export VIMRUNTIME
         run: |
-          VIMRUNTIME=$(nvim --clean --headless -c "lua io.write(vim.env.VIMRUNTIME)" -c qa)
+          VIMRUNTIME=$(nvim --clean --headless -c "lua io.write(vim.env.VIMRUNTIME)" -c "qa!")
+          test -d "${VIMRUNTIME}/lua"
           echo "VIMRUNTIME=${VIMRUNTIME}" >> "$GITHUB_ENV"
 
       - name: Run LuaLS check
@@ -34,15 +43,22 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        nvim_version:
+          - v0.10.4
+          - stable
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
+        uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
         with:
           neovim: true
-          version: stable
+          version: ${{ matrix.nvim_version }}
 
       - name: Run remote_spec.lua
         run: nvim --headless -u NONE -c "set rtp+=." -l tests/remote_spec.lua
