@@ -875,16 +875,19 @@ end)
 -- 17. Default priority_patterns includes codex, opencode, aider, copilot
 add_test("default priority_patterns includes codex, opencode, aider, and copilot", function()
   local expected_patterns = { "claude", "agy", "codex", "opencode", "aider", "copilot" }
-  for _, pat in ipairs(expected_patterns) do
-    assert(vim.tbl_contains(config.defaults.priority_patterns, pat), "defaults include " .. pat)
-  end
+  assert(
+    vim.deep_equal(config.defaults.priority_patterns, expected_patterns),
+    "defaults match expected priority_patterns"
+  )
 
   local added_patterns = { "codex", "opencode", "aider", "copilot" }
-  for _, pat in ipairs(added_patterns) do
+  for i, pat in ipairs(added_patterns) do
     reset_layout()
     with_mocks(function(m)
       local other = spawn_labeled_terminal("zsh-plain")
       local prio_buf = spawn_labeled_terminal(pat .. "-session")
+      vim.api.nvim_buf_set_name(other, string.format("term://test//%d01:zsh-plain", i))
+      vim.api.nvim_buf_set_name(prio_buf, string.format("term://test//%d02:%s-session", i, pat))
       assert(not terminal.is_priority_terminal(other), "non-matching terminal is not priority")
       assert(terminal.is_priority_terminal(prio_buf), pat .. " terminal is priority")
 
