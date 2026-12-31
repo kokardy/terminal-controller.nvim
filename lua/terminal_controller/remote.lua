@@ -50,7 +50,7 @@ local function build_guide_lines(target_buf, tabpage)
   end
   local header = (index and #all > 0)
       and string.format(" Target: [%d] %s (%d/%d)", target_buf, short_name, index, #all)
-    or string.format(" Target: [%d] %s", target_buf, short_name)
+      or string.format(" Target: [%d] %s", target_buf, short_name)
   return {
     header,
     " Arrows/hl/JK:Move  Enter:Confirm  Space:Toggle  1-9:Num",
