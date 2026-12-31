@@ -12,7 +12,9 @@ M.defaults = {
     zindex = 200,
     guide_lines = nil,
     key_sequences = {
+      { "K", "\27[A" },
       { "<Up>", "\27[A" },
+      { "J", "\27[B" },
       { "<Down>", "\27[B" },
       { "l", "\27[C" },
       { "<Right>", "\27[C" },

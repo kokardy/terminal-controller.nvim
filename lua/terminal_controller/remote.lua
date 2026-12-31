@@ -41,7 +41,7 @@ local function build_guide_lines(target_buf)
   end
   return {
     string.format(" Target: [%d] %s", target_buf, short_name),
-    " Arrows/hl:Move  Enter:Confirm  Space:Select  1-9:Num",
+    " Arrows/hl/JK:Move  Enter:Confirm  Space:Toggle  1-9:Num",
     " j/k,C-e/y:Line  C-u/d:Half  C-b/f:Page  G/gg:Bot/Top",
     " Tab/S-Tab:Cycle  e:Esc  C-c:Int  s:Switch  q/Esc:Quit",
   }
