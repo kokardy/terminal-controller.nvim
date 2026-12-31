@@ -1,7 +1,7 @@
 local M = {}
 
 M.defaults = {
-  priority_patterns = { "claude", "agy" },
+  priority_patterns = { "claude", "agy", "codex", "opencode", "aider", "copilot" },
   target = {
     mode = "sticky",
     format_item = nil,

@@ -4,7 +4,7 @@ Send visual selections and remotely control existing Neovim `:terminal` buffers 
 
 ## Features
 
-- **Works with existing visible terminals**: Targets active `:terminal` buffers visible in the current tab page (using `priority_patterns` such as `claude` / `agy` to prioritize candidates and initial selection without hiding other visible terminals).
+- **Works with existing visible terminals**: Targets active `:terminal` buffers visible in the current tab page (using `priority_patterns` such as `claude`, `agy`, `codex`, `opencode`, `aider`, `copilot` to prioritize candidates and initial selection without hiding other visible terminals).
 - **Tab-local sticky target management**: Remembers the active target per tab page and shares it between Send and Remote control (`target.mode = "sticky"` by default), or switches to per-action selection (`target.mode = "prompt"`).
 - **Rich target picker & statusline helper**: Displays active marker, buffer number, short name, window number, and terminal title / recent output preview in `vim.ui.select`, plus a zero-dependency `statusline()` helper for Neovim's built-in `'statusline'`.
 - **Bracketed paste sending**: Auto-detects whether the target terminal is in bracketed paste mode and skips wrapping for canonical/password prompts (such as `sudo`, `ssh`, `read -s`, `getpass`) (`bracketed_paste = "auto"` by default), while safely wrapping multiline prompts and CLI Vim modes when bracketed paste is active.
@@ -57,7 +57,7 @@ Default options passed to `require("terminal_controller").setup(opts)`:
 ```lua
 require("terminal_controller").setup({
   -- Lua patterns matched against terminal buffer names to prioritize targets
-  priority_patterns = { "claude", "agy" },
+  priority_patterns = { "claude", "agy", "codex", "opencode", "aider", "copilot" },
 
   target = {
     -- "sticky" (tab-local active target shared by send/remote) or "prompt" (always ask when multiple)

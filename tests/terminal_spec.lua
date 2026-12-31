@@ -872,6 +872,37 @@ add_test("statusline, get_target_info, clear_target, and TargetChanged autocmd w
   end
 end)
 
+-- 17. Default priority_patterns includes codex, opencode, aider, copilot
+add_test("default priority_patterns includes codex, opencode, aider, and copilot", function()
+  local expected_patterns = { "claude", "agy", "codex", "opencode", "aider", "copilot" }
+  assert(
+    vim.deep_equal(config.defaults.priority_patterns, expected_patterns),
+    "defaults match expected priority_patterns"
+  )
+
+  local added_patterns = { "codex", "opencode", "aider", "copilot" }
+  for i, pat in ipairs(added_patterns) do
+    reset_layout()
+    with_mocks(function(m)
+      local other = spawn_labeled_terminal("zsh-plain")
+      local prio_buf = spawn_labeled_terminal(pat .. "-session")
+      vim.api.nvim_buf_set_name(other, string.format("term://test//%d01:zsh-plain", i))
+      vim.api.nvim_buf_set_name(prio_buf, string.format("term://test//%d02:%s-session", i, pat))
+      assert(not terminal.is_priority_terminal(other), "non-matching terminal is not priority")
+      assert(terminal.is_priority_terminal(prio_buf), pat .. " terminal is priority")
+
+      local chosen = nil
+      terminal.resolve_target({}, function(b)
+        chosen = b
+      end)
+      assert_eq(#m.select_calls, 0, "no select prompt for unique " .. pat .. " priority terminal")
+      assert_eq(chosen, prio_buf, pat .. " terminal auto-selected")
+      assert_eq(tc.get_target(), prio_buf, pat .. " terminal stored as sticky target")
+    end)
+    cleanup_jobs()
+  end
+end)
+
 local passed = 0
 local failed = 0
 for _, t in ipairs(tests) do
