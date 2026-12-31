@@ -119,14 +119,61 @@ function M.send_raw_to_buf(buf, seq)
   return ok
 end
 
-function M.send_text_to_buf(buf, text, submit)
-  local send_cfg = config.get().send
-  local chan = vim.bo[buf].channel
-  local payload = text
-  if send_cfg.bracketed_paste then
-    payload = "\27[200~" .. text .. "\27[201~"
+function M.is_canonical_pty(chan)
+  local ok, info = pcall(vim.api.nvim_get_chan_info, chan)
+  if not ok or not info or not info.pty or info.pty == "" then
+    return false
   end
-  vim.api.nvim_chan_send(chan, payload)
+  if vim.fn.executable("stty") ~= 1 then
+    return false
+  end
+  local flag = (vim.fn.has("mac") == 1 or vim.fn.has("bsd") == 1) and "-f" or "-F"
+  local sys_ok, res = pcall(function()
+    return vim.system({ "stty", "-a", flag, info.pty }, { text = true }):wait(200)
+  end)
+  if not sys_ok or not res or res.code ~= 0 or type(res.stdout) ~= "string" then
+    return false
+  end
+  return (" " .. res.stdout .. " "):find("%sicanon%s") ~= nil
+end
+
+local function send_auto_bracketed_paste(buf, chan, text)
+  if M.is_canonical_pty(chan) then
+    vim.api.nvim_chan_send(chan, text)
+    return
+  end
+
+  local orig_paste = vim.paste
+  local sent = false
+  vim.paste = function()
+    vim.api.nvim_chan_send(chan, text)
+    sent = true
+    return true
+  end
+  pcall(vim.api.nvim_buf_call, buf, function()
+    vim.api.nvim_paste("", false, -1)
+  end)
+  vim.paste = orig_paste
+  if not sent then
+    vim.api.nvim_chan_send(chan, text)
+  end
+end
+
+function M.send_text_to_buf(buf, text, submit, opts)
+  opts = opts or {}
+  local send_cfg = config.get().send
+  local bp_mode = opts.bracketed_paste
+  if bp_mode == nil then
+    bp_mode = send_cfg.bracketed_paste
+  end
+  local chan = vim.bo[buf].channel
+  if bp_mode == true then
+    vim.api.nvim_chan_send(chan, "\27[200~" .. text .. "\27[201~")
+  elseif bp_mode == false then
+    vim.api.nvim_chan_send(chan, text)
+  else
+    send_auto_bracketed_paste(buf, chan, text)
+  end
   if submit then
     local delay = send_cfg.submit_delay_ms or 0
     if delay > 0 then
@@ -154,7 +201,7 @@ function M.send_text(text, opts)
       vim.notify("Target terminal has exited", vim.log.levels.WARN)
       return
     end
-    M.send_text_to_buf(opts.buf, text, opts.submit)
+    M.send_text_to_buf(opts.buf, text, opts.submit, opts)
     return
   end
 
@@ -163,14 +210,14 @@ function M.send_text(text, opts)
     vim.notify("No active terminal buffer found", vim.log.levels.WARN)
     return
   elseif #targets == 1 then
-    M.send_text_to_buf(targets[1], text, opts.submit)
+    M.send_text_to_buf(targets[1], text, opts.submit, opts)
   else
     vim.ui.select(targets, {
       prompt = "Select target terminal:",
       format_item = M.format_terminal_item,
     }, function(choice)
       if choice then
-        M.send_text_to_buf(choice, text, opts.submit)
+        M.send_text_to_buf(choice, text, opts.submit, opts)
       end
     end)
   end

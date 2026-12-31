@@ -3,7 +3,7 @@ local M = {}
 M.defaults = {
   priority_patterns = { "claude", "agy" },
   send = {
-    bracketed_paste = true,
+    bracketed_paste = "auto",
     submit_delay_ms = 150,
   },
   remote = {
