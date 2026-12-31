@@ -33,8 +33,12 @@ local function ensure_tab_cleanup_autocmd()
   vim.api.nvim_create_autocmd("TabClosed", {
     group = group,
     callback = function()
+      local active_tabs = {}
+      for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+        active_tabs[tp] = true
+      end
       for tp in pairs(tab_targets) do
-        if not vim.api.nvim_tabpage_is_valid(tp) then
+        if not active_tabs[tp] then
           tab_targets[tp] = nil
         end
       end
@@ -506,19 +510,27 @@ local function send_auto_bracketed_paste(buf, chan, text)
     return
   end
 
-  local orig_paste = vim.paste
-  local sent = false
-  ---@diagnostic disable-next-line: duplicate-set-field
-  vim.paste = function()
-    vim.api.nvim_chan_send(chan, text)
-    sent = true
-    return true
-  end
-  pcall(vim.api.nvim_buf_call, buf, function()
-    vim.api.nvim_paste("", false, -1)
+  local has_tpf, orig_tpf = pcall(function()
+    return vim.o.termpastefilter
   end)
-  vim.paste = orig_paste
-  if not sent then
+  if has_tpf then
+    pcall(function()
+      vim.o.termpastefilter = ""
+    end)
+  end
+
+  local lines = vim.split(text, "\n", { plain = true })
+  local ok = pcall(vim.api.nvim_buf_call, buf, function()
+    vim.api.nvim_put(lines, "c", false, true)
+  end)
+
+  if has_tpf then
+    pcall(function()
+      vim.o.termpastefilter = orig_tpf
+    end)
+  end
+
+  if not ok then
     vim.api.nvim_chan_send(chan, text)
   end
 end

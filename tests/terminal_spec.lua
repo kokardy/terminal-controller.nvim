@@ -8,6 +8,9 @@ local function cleanup_jobs()
   for _, job in ipairs(active_jobs) do
     pcall(vim.fn.jobstop, job)
   end
+  if #active_jobs > 0 then
+    pcall(vim.fn.jobwait, active_jobs, 1000)
+  end
   active_jobs = {}
 end
 
@@ -170,8 +173,10 @@ end)
 add_test("non-canonical PTY with bracketed paste wraps multiline text", function()
   tc.setup({})
   local out = new_tmpfile()
-  local text = "line1\nline2"
+  local text = "line1\n\tline2"
   local expected = "\27[200~" .. text .. "\27[201~"
+  local orig_tpf = vim.o.termpastefilter
+  vim.fn.setreg('"', "keep-reg")
   local buf = spawn_terminal({
     "python3", "-c",
     string.format([[
@@ -199,6 +204,8 @@ time.sleep(5)
   local got = wait_for_file_size(out, #expected)
   os.remove(out)
   assert_eq(got, expected, "non-canonical wrapped payload")
+  assert_eq(vim.fn.getreg('"'), "keep-reg", "unnamed register preserved")
+  assert_eq(vim.o.termpastefilter, orig_tpf, "termpastefilter restored")
 end)
 
 -- 5. Explicit bracketed_paste overrides

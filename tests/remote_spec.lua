@@ -41,6 +41,7 @@ local function cleanup_terminal(term_buf, chan, tc)
   pcall(tc.close_remote, true)
   if chan and chan > 0 then
     pcall(vim.fn.jobstop, chan)
+    pcall(vim.fn.jobwait, { chan }, 1000)
   end
   if term_buf and vim.api.nvim_buf_is_valid(term_buf) then
     pcall(vim.api.nvim_buf_delete, term_buf, { force = true })
