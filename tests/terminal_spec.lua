@@ -577,7 +577,7 @@ add_test("targets are isolated per tabpage and cleaned up on TabClosed", functio
   vim.cmd("tabclose")
   assert_eq(vim.api.nvim_get_current_tabpage(), tab1, "returned to tab1")
   assert_eq(tc.get_target(tab1), t1, "tab1 target retained after closing tab2")
-  assert_eq(tc.get_target(tab2), nil, "closed tab2 target cleaned up")
+  assert_eq(tc.clear_target(tab2, { silent = true }), false, "closed tab2 target entry cleaned up")
 end)
 
 -- 12. prompt mode always opens vim.ui.select when multiple visible
@@ -639,6 +639,28 @@ add_test("TerminalControllerSelect and TerminalControllerSelect! behave as speci
     vim.cmd("TerminalControllerSelect!")
     assert_eq(tc.get_target(), t2, "bang on terminal sets target immediately")
     assert_eq(#m.select_calls, 1, "bang does not open picker")
+
+    -- set_target(0) resolves current buffer
+    tc.clear_target(nil, { silent = true })
+    assert(tc.set_target(0, { silent = true }), "set_target(0) succeeds on terminal window")
+    assert_eq(tc.get_target(), t2, "set_target(0) stored current terminal")
+
+    -- non-bang inside terminal window still opens picker
+    m.next_choice = t1
+    vim.cmd("TerminalControllerSelect")
+    assert_eq(#m.select_calls, 2, "non-bang inside terminal still opens picker")
+    assert_eq(tc.get_target(), t1, "picker updated target from terminal window")
+  end)
+
+  -- 0 visible -> WARN and clears stale stored entry
+  reset_layout()
+  with_mocks(function(m)
+    vim.cmd("TerminalControllerSelect")
+    assert(
+      has_notification(m.notifications, "No visible active terminal", vim.log.levels.WARN),
+      "select with 0 visible warns"
+    )
+    assert_eq(#m.select_calls, 0, "no picker when 0 visible")
   end)
 end)
 
@@ -665,11 +687,23 @@ add_test("format_terminal_item includes rich metadata and supports custom format
   assert(label:find("win#%d+", 1, false) ~= nil, "winnr missing: " .. label)
   assert(label:find("My Custom Session", 1, true) ~= nil, "title preview missing: " .. label)
 
-  -- Fallback to last non-empty output line when term_title is absent
+  -- Fallback to last non-empty output line when term_title is default term://...
   local t2 = spawn_labeled_terminal("output-preview-line")
+  local t2_full_name = vim.api.nvim_buf_get_name(t2)
+  vim.b[t2].term_title = t2_full_name
+  local info2 = terminal.get_terminal_item_info(t2)
+  assert_eq(info2.title, nil, "default term:// title exposed as nil in info.title")
   local label2 = terminal.format_terminal_item(t2)
   assert(label2:find("^  ", 1, false) ~= nil, "inactive marker missing: " .. label2)
   assert(label2:find("output-preview-line", 1, true) ~= nil, "last_line preview missing: " .. label2)
+
+  -- Whitespace normalization and >40-char truncation
+  vim.b[t2].term_title = "  alpha   beta\tgamma   delta   epsilon   zeta   eta   theta  "
+  local info_long = terminal.get_terminal_item_info(t2)
+  assert(info_long.title ~= nil, "custom long title present")
+  assert(vim.fn.strchars(info_long.title) == 40, "truncated to 40 chars: " .. info_long.title)
+  assert(info_long.title:sub(-3) == "...", "truncated title ends with ...: " .. info_long.title)
+  assert(info_long.title:find("alpha beta gamma", 1, true) ~= nil, "whitespace normalized: " .. info_long.title)
 
   -- Custom formatter
   tc.setup({
@@ -701,13 +735,21 @@ add_test("statusline, get_target_info, clear_target, and TargetChanged autocmd w
 
   local ok, err = pcall(function()
     assert_eq(tc.statusline(), "", "statusline empty when unset")
-    local t1 = spawn_labeled_terminal("claude-st")
-    local t2 = spawn_labeled_terminal("zsh-st")
+    local t1, win1 = spawn_labeled_terminal("claude-st")
 
+    -- Single visible terminal: statusline omits (1/1)
     assert(tc.set_target(t1, { silent = true }), "set t1")
+    local sl_single = tc.statusline()
+    assert(sl_single:find("%[TC: " .. t1 .. " ", 1, false) ~= nil, "single statusline format: " .. sl_single)
+    assert(sl_single:find("%(1/1%)", 1, false) == nil, "single statusline omits (1/1): " .. sl_single)
+
+    local t2, win2 = spawn_labeled_terminal("zsh-st")
     local info = tc.get_target_info()
     assert(info ~= nil, "target info present")
     assert_eq(info.buf, t1, "info.buf")
+    assert_eq(info.win, win1, "info.win")
+    assert_eq(info.winnr, vim.api.nvim_win_get_number(win1), "info.winnr")
+    assert_eq(info.short_name, terminal.short_terminal_name(t1), "info.short_name")
     assert_eq(info.index, 1, "info.index")
     assert_eq(info.total, 2, "info.total")
     assert_eq(info.is_priority, true, "info.is_priority")
@@ -719,12 +761,28 @@ add_test("statusline, get_target_info, clear_target, and TargetChanged autocmd w
     assert(tc.clear_target(nil, { silent = true }), "clear target")
     assert_eq(tc.statusline(), "", "statusline empty after clear")
 
-    assert_eq(#events, 3, "three target changed events emitted")
+    -- Hidden target: set_target reports prev_buf = nil (not stale buf)
+    assert(tc.set_target(t1, { silent = true }), "set t1 again")
+    vim.api.nvim_win_close(win1, true)
+    assert(tc.set_target(t2, { silent = true }), "set t2 after t1 hidden")
+
+    -- Auto-clear in resolve_target emits TargetChanged with buf = nil
+    vim.api.nvim_win_close(win2, true)
+    with_mocks(function()
+      terminal.resolve_target({}, function() end)
+    end)
+
+    assert_eq(#events, 6, "six target changed events emitted")
     assert_eq(events[1].buf, t1, "first event buf")
     assert_eq(events[2].prev_buf, t1, "second event prev_buf")
     assert_eq(events[2].buf, t2, "second event buf")
     assert_eq(events[3].prev_buf, t2, "third event prev_buf")
     assert_eq(events[3].buf, nil, "third event buf cleared")
+    assert_eq(events[4].buf, t1, "fourth event buf")
+    assert_eq(events[5].prev_buf, nil, "fifth event prev_buf is nil when previous was hidden")
+    assert_eq(events[5].buf, t2, "fifth event buf")
+    assert_eq(events[6].prev_buf, t2, "sixth event prev_buf from auto-clear")
+    assert_eq(events[6].buf, nil, "sixth event buf nil from auto-clear")
   end)
 
   pcall(vim.api.nvim_del_augroup_by_id, group)

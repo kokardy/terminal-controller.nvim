@@ -144,7 +144,11 @@ require("terminal_controller").setup({
 No external statusline plugin is required. Embed `statusline()` directly in Neovim's built-in `'statusline'`:
 
 ```lua
+-- If you already have a custom statusline:
 vim.o.statusline = vim.o.statusline .. " %{v:lua.require('terminal_controller').statusline()}"
+
+-- If 'statusline' is empty (Neovim default), keep standard items explicitly:
+vim.o.statusline = "%f %h%m%r%=%{v:lua.require('terminal_controller').statusline()} %-14.(%l,%c%V%) %P"
 ```
 
 Whenever the active target is set, switched, or cleared, the plugin triggers `redrawstatus` and emits the `User` autocmd `TerminalControllerTargetChanged` with `ev.data = { tabpage, buf, prev_buf }`.

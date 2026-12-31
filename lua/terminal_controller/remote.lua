@@ -30,10 +30,10 @@ local function remote_win_layout(lines)
   }
 end
 
-local function build_guide_lines(target_buf)
+local function build_guide_lines(target_buf, tabpage)
   local remote_cfg = config.get().remote
   local short_name = terminal.short_terminal_name(target_buf)
-  local all = terminal.find_all_visible_terminals()
+  local all = terminal.find_all_visible_terminals(tabpage)
   local index = nil
   for i, buf in ipairs(all) do
     if buf == target_buf then
@@ -98,7 +98,7 @@ local function scroll_remote_target(normal_cmd)
     vim.notify("Target terminal has exited", vim.log.levels.WARN)
     return
   end
-  local target_win = terminal.find_target_win(remote_state.target_buf)
+  local target_win = terminal.find_target_win(remote_state.target_buf, remote_state.tabpage)
   if not target_win then
     vim.notify("Target terminal window is not visible", vim.log.levels.WARN)
     return
@@ -149,7 +149,8 @@ local function setup_remote_keymaps(guide_buf)
       if not remote_state then
         return
       end
-      local targets = terminal.find_all_visible_terminals()
+      local saved_tabpage = remote_state.tabpage
+      local targets = terminal.find_all_visible_terminals(saved_tabpage)
       if #targets <= 1 then
         vim.notify("No other visible terminal buffers", vim.log.levels.INFO)
         return
@@ -161,17 +162,27 @@ local function setup_remote_keymaps(guide_buf)
 
       vim.ui.select(targets, {
         prompt = "Select terminal to control:",
-        format_item = terminal.format_terminal_item,
+        format_item = function(buf)
+          return terminal.format_terminal_item(buf, { tabpage = saved_tabpage })
+        end,
       }, function(choice)
+        if vim.api.nvim_get_current_tabpage() ~= saved_tabpage then
+          vim.notify("Active tab changed before switching remote control", vim.log.levels.WARN)
+          return
+        end
         if choice then
+          if not terminal.is_visible_alive_terminal(choice, saved_tabpage) then
+            vim.notify("Selected terminal is no longer visible or active", vim.log.levels.WARN)
+            return
+          end
           local target_cfg = config.get().target
           local mode = (type(target_cfg) == "table" and target_cfg.mode) or "sticky"
-          if mode ~= "prompt" then
-            terminal.set_target(choice, { silent = false })
+          if mode ~= "prompt" and not terminal.set_target(choice, { tabpage = saved_tabpage, silent = false }) then
+            return
           end
-          M.open_remote(choice, saved_prev_win)
-        elseif terminal.is_visible_alive_terminal(saved_target) then
-          M.open_remote(saved_target, saved_prev_win)
+          M.open_remote(choice, saved_prev_win, saved_tabpage)
+        elseif terminal.is_visible_alive_terminal(saved_target, saved_tabpage) then
+          M.open_remote(saved_target, saved_prev_win, saved_tabpage)
         end
       end)
     end, kopts)
@@ -182,11 +193,12 @@ local function setup_remote_keymaps(guide_buf)
   end
 end
 
-function M.open_remote(target_buf, prev_win)
+function M.open_remote(target_buf, prev_win, tabpage)
   if remote_state then
     M.close_remote(false)
   end
 
+  tabpage = (tabpage and vim.api.nvim_tabpage_is_valid(tabpage)) and tabpage or vim.api.nvim_get_current_tabpage()
   prev_win = (prev_win and vim.api.nvim_win_is_valid(prev_win)) and prev_win or vim.api.nvim_get_current_win()
 
   if not terminal.is_alive_terminal(target_buf) then
@@ -195,7 +207,7 @@ function M.open_remote(target_buf, prev_win)
   end
 
   local remote_cfg = config.get().remote
-  local lines = build_guide_lines(target_buf)
+  local lines = build_guide_lines(target_buf, tabpage)
 
   local guide_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[guide_buf].buftype = "nofile"
@@ -223,6 +235,7 @@ function M.open_remote(target_buf, prev_win)
     buf = guide_buf,
     target_buf = target_buf,
     prev_win = prev_win,
+    tabpage = tabpage,
   }
 
   setup_remote_keymaps(guide_buf)
@@ -254,8 +267,13 @@ function M.start_remote()
   end
 
   local prev_win = vim.api.nvim_get_current_win()
-  terminal.resolve_target({ prompt = "Select terminal to control:" }, function(choice)
-    M.open_remote(choice, prev_win)
+  local saved_tabpage = vim.api.nvim_get_current_tabpage()
+  terminal.resolve_target({ prompt = "Select terminal to control:", tabpage = saved_tabpage }, function(choice)
+    if vim.api.nvim_get_current_tabpage() ~= saved_tabpage then
+      vim.notify("Active tab changed before opening remote control", vim.log.levels.WARN)
+      return
+    end
+    M.open_remote(choice, prev_win, saved_tabpage)
   end)
 end
 

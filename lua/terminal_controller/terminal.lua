@@ -89,15 +89,28 @@ local function last_non_empty_line(buf)
   return nil
 end
 
-local function terminal_title(buf)
+local function is_default_terminal_title(title_norm, full_name, short_name)
+  return not title_norm
+    or title_norm == ""
+    or title_norm == full_name
+    or title_norm == short_name
+    or title_norm:match("^term://") ~= nil
+end
+
+local function terminal_title(buf, short_name)
   if not vim.api.nvim_buf_is_valid(buf) then
     return nil
   end
   local ok, raw_title = pcall(vim.api.nvim_buf_get_var, buf, "term_title")
-  if not ok then
+  if not ok or type(raw_title) ~= "string" then
     return nil
   end
-  return normalize_and_truncate(raw_title, PREVIEW_MAX_CHARS)
+  local title_norm = vim.trim((raw_title:gsub("%s+", " ")))
+  local full_name = vim.api.nvim_buf_get_name(buf)
+  if is_default_terminal_title(title_norm, full_name, short_name) then
+    return nil
+  end
+  return normalize_and_truncate(title_norm, PREVIEW_MAX_CHARS)
 end
 
 function M.is_alive_terminal(buf)
@@ -234,7 +247,7 @@ end
 function M.set_target(buf, opts)
   opts = opts or {}
   local tabpage = resolve_tabpage(opts.tabpage)
-  if buf == nil then
+  if buf == nil or buf == 0 then
     buf = vim.api.nvim_get_current_buf()
   end
 
@@ -253,7 +266,8 @@ function M.set_target(buf, opts)
   end
 
   ensure_tab_cleanup_autocmd()
-  local prev = tab_targets[tabpage]
+  local raw_prev = tab_targets[tabpage]
+  local prev = (raw_prev and M.is_visible_alive_terminal(raw_prev, tabpage)) and raw_prev or nil
   tab_targets[tabpage] = buf
   emit_target_changed(tabpage, buf, prev)
 
@@ -269,11 +283,12 @@ end
 function M.clear_target(tabpage, opts)
   opts = opts or {}
   tabpage = resolve_tabpage(tabpage)
-  local prev = tab_targets[tabpage]
-  if prev == nil then
+  local raw_prev = tab_targets[tabpage]
+  if raw_prev == nil then
     return false
   end
 
+  local prev = M.is_visible_alive_terminal(raw_prev, tabpage) and raw_prev or nil
   tab_targets[tabpage] = nil
   emit_target_changed(tabpage, nil, prev)
 
@@ -294,16 +309,17 @@ function M.get_terminal_item_info(buf, tabpage)
       win_pos = pos
     end
   end
+  local short_name = M.short_terminal_name(buf)
 
   return {
     buf = buf,
     is_active = tab_targets[tabpage] == buf and M.is_visible_alive_terminal(buf, tabpage),
     is_priority = M.is_priority_terminal(buf),
-    short_name = M.short_terminal_name(buf),
+    short_name = short_name,
     win = win,
     winnr = winnr,
     win_pos = win_pos,
-    title = terminal_title(buf),
+    title = terminal_title(buf, short_name),
     last_line = last_non_empty_line(buf),
   }
 end
@@ -321,21 +337,7 @@ function M.format_terminal_item(buf, opts)
     label = string.format("%s (win#%d)", label, info.winnr)
   end
 
-  local raw_title_ok, raw_title = pcall(vim.api.nvim_buf_get_var, buf, "term_title")
-  local raw_title_norm = (raw_title_ok and type(raw_title) == "string") and vim.trim((raw_title:gsub("%s+", " "))) or nil
-  local full_name = vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) or ""
-  local is_default_title = not raw_title_norm
-    or raw_title_norm == ""
-    or raw_title_norm == full_name
-    or raw_title_norm == info.short_name
-    or raw_title_norm:match("^term://") ~= nil
-
-  local preview = nil
-  if info.title and not is_default_title then
-    preview = info.title
-  elseif info.last_line then
-    preview = info.last_line
-  end
+  local preview = info.title or info.last_line
   if preview then
     label = label .. " - " .. preview
   end
@@ -427,6 +429,9 @@ function M.select_target(opts)
   local all = M.find_all_visible_terminals(tabpage)
 
   if #all == 0 then
+    if tab_targets[tabpage] ~= nil then
+      tab_targets[tabpage] = nil
+    end
     vim.notify("No visible active terminal buffer found", vim.log.levels.WARN)
     return
   end
@@ -463,8 +468,8 @@ function M.short_terminal_name(buf)
   if name == "" then
     name = "terminal"
   end
-  if #name > 40 then
-    name = name:sub(1, 37) .. "..."
+  if vim.fn.strchars(name) > 40 then
+    name = vim.fn.strcharpart(name, 0, 37) .. "..."
   end
   return name
 end
