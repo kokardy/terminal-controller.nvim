@@ -44,12 +44,17 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        nvim_version:
-          - v0.10.4
-          - stable
+        include:
+          - nvim_version: v0.10.4
+            experimental: false
+          - nvim_version: stable
+            experimental: false
+          - nvim_version: nightly
+            experimental: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
