@@ -10,6 +10,15 @@ M.defaults = {
     bracketed_paste = "auto",
     submit_delay_ms = 150,
   },
+  backend = {
+    mode = "auto", -- "auto" | "nvim" | "tmux"
+    scroll_handler = nil,
+    before_send = nil,
+    tmux = {
+      exit_copy_mode_on_send = true,
+      exit_copy_mode_delay_ms = 20,
+    },
+  },
   remote = {
     title = " Terminal Remote ",
     border = "rounded",
@@ -83,6 +92,15 @@ function M.setup(opts)
 
   if type(opts.target) == "table" and opts.target.format_item ~= nil then
     merged.target.format_item = opts.target.format_item
+  end
+
+  if type(opts.backend) == "table" then
+    if opts.backend.scroll_handler ~= nil then
+      merged.backend.scroll_handler = opts.backend.scroll_handler
+    end
+    if opts.backend.before_send ~= nil then
+      merged.backend.before_send = opts.backend.before_send
+    end
   end
 
   if type(opts.remote) == "table" then

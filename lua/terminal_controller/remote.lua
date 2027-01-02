@@ -1,5 +1,6 @@
 local config = require("terminal_controller.config")
 local terminal = require("terminal_controller.terminal")
+local tmux = require("terminal_controller.tmux")
 
 local AUGROUP_NAME = "TerminalControllerRemote"
 local remote_state = nil
@@ -48,9 +49,14 @@ local function build_guide_lines(target_buf, tabpage)
   elseif type(custom) == "table" then
     return vim.deepcopy(custom)
   end
+  local backend_cfg = config.get().backend
+  local is_tmux = type(backend_cfg) == "table"
+      and backend_cfg.mode ~= "nvim"
+      and tmux.resolve_target(target_buf) ~= nil
+  local suffix = is_tmux and " [tmux]" or ""
   local header = (index and #all > 0)
-      and string.format(" Target: [%d] %s (%d/%d)", target_buf, short_name, index, #all)
-      or string.format(" Target: [%d] %s", target_buf, short_name)
+      and string.format(" Target: [%d] %s (%d/%d)%s", target_buf, short_name, index, #all, suffix)
+      or string.format(" Target: [%d] %s%s", target_buf, short_name, suffix)
   return {
     header,
     " Arrows/hl/JK:Move  Enter:Confirm  Space:Toggle  1-9:Num",
@@ -89,24 +95,71 @@ local function send_remote_key(seq)
   end
 end
 
-local function scroll_remote_target(normal_cmd)
+local function scroll_remote_target(lhs, rhs)
   if not remote_state then
     return
   end
-  if not vim.api.nvim_buf_is_valid(remote_state.target_buf) then
+  local target_buf = remote_state.target_buf
+  if not vim.api.nvim_buf_is_valid(target_buf) then
     M.close_remote(true)
     vim.notify("Target terminal has exited", vim.log.levels.WARN)
     return
   end
-  local target_win = terminal.find_target_win(remote_state.target_buf, remote_state.tabpage)
+  local tabpage = remote_state.tabpage
+  local target_win = terminal.find_target_win(target_buf, tabpage)
+  local backend_cfg = config.get().backend
+  if type(backend_cfg) ~= "table" then
+    backend_cfg = {}
+  end
+  local mode = backend_cfg.mode or "auto"
+  local tmux_target = (mode ~= "nvim") and tmux.resolve_target(target_buf) or nil
+  local action = type(rhs) == "string" and tmux.normalize_scroll_action(rhs) or nil
+  local ctx = {
+    buf = target_buf,
+    win = target_win,
+    tabpage = tabpage,
+    key = lhs,
+    cmd = type(rhs) == "string" and rhs or nil,
+    action = action,
+    tmux_target = tmux_target,
+    backend = backend_cfg,
+  }
+
+  if type(rhs) == "function" then
+    local ok, err = pcall(rhs, ctx)
+    if not ok then
+      vim.notify("scroll_actions callback failed: " .. tostring(err), vim.log.levels.WARN)
+    end
+    return
+  end
+
+  if type(rhs) ~= "string" then
+    return
+  end
+
+  if type(backend_cfg.scroll_handler) == "function" then
+    local ok, handled = pcall(backend_cfg.scroll_handler, ctx)
+    if not ok then
+      vim.notify("backend.scroll_handler failed: " .. tostring(handled), vim.log.levels.WARN)
+    elseif handled == true then
+      return
+    end
+  end
+
+  if mode ~= "nvim" and tmux_target ~= nil and action ~= nil then
+    if tmux.scroll(target_buf, action, { target_info = tmux_target }) then
+      return
+    end
+  end
+
   if not target_win then
     vim.notify("Target terminal window is not visible", vim.log.levels.WARN)
     return
   end
-  local keys = vim.api.nvim_replace_termcodes(normal_cmd, true, false, true)
+  local keys = vim.api.nvim_replace_termcodes(rhs, true, false, true)
   pcall(vim.api.nvim_win_call, target_win, function()
     vim.cmd.normal({ args = { keys }, bang = true })
-    if normal_cmd == "<C-e>" and vim.fn.line("w$") >= vim.api.nvim_buf_line_count(0) then
+    if rhs == "<C-e>" and vim.fn.line("w$") >= vim.api.nvim_buf_line_count(0) then
       local view_after = vim.fn.winsaveview()
       vim.cmd.normal({ args = { "Gzb" }, bang = true })
       local bottom_view = vim.fn.winsaveview()
@@ -133,7 +186,7 @@ local function setup_remote_keymaps(guide_buf)
   for _, mapping in ipairs(remote_cfg.scroll_actions or {}) do
     local lhs, cmd = mapping[1], mapping[2]
     vim.keymap.set("n", lhs, function()
-      scroll_remote_target(cmd)
+      scroll_remote_target(lhs, cmd)
     end, kopts)
   end
 
@@ -204,6 +257,11 @@ function M.open_remote(target_buf, prev_win, tabpage)
   if not terminal.is_alive_terminal(target_buf) then
     vim.notify("Target terminal has exited", vim.log.levels.WARN)
     return
+  end
+
+  local backend_cfg = config.get().backend
+  if type(backend_cfg) == "table" and backend_cfg.mode ~= "nvim" and tmux.resolve_target(target_buf) ~= nil then
+    tmux.mark_check_needed(target_buf)
   end
 
   local remote_cfg = config.get().remote

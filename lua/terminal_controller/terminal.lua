@@ -1,4 +1,5 @@
 local config = require("terminal_controller.config")
+local tmux = require("terminal_controller.tmux")
 
 local AUGROUP_NAME = "TerminalControllerTarget"
 local PREVIEW_MAX_CHARS = 40
@@ -478,7 +479,51 @@ function M.short_terminal_name(buf)
   return name
 end
 
+---@param buf integer
+---@param kind "raw"|"text"
+---@param payload string
+local function prepare_before_send(buf, kind, payload)
+  local backend_cfg = config.get().backend
+  if type(backend_cfg) ~= "table" then
+    return
+  end
+  local mode = backend_cfg.mode or "auto"
+  local tmux_target = (mode ~= "nvim") and tmux.resolve_target(buf) or nil
+  if type(backend_cfg.before_send) == "function" then
+    pcall(backend_cfg.before_send, {
+      buf = buf,
+      kind = kind,
+      text = payload,
+      tmux_target = tmux_target,
+    })
+    -- Re-resolve in case before_send updated vim.b.tmux_target / tmux_socket.
+    tmux_target = (mode ~= "nvim") and tmux.resolve_target(buf) or nil
+  end
+  local tmux_cfg = type(backend_cfg.tmux) == "table" and backend_cfg.tmux or {}
+  if mode ~= "nvim" and tmux_target ~= nil and tmux_cfg.exit_copy_mode_on_send ~= false then
+    local exited = tmux.ensure_not_in_copy_mode(buf, {
+      force = (kind == "text"),
+      target_info = tmux_target,
+    })
+    if exited then
+      local delay_ms = tmux_cfg.exit_copy_mode_delay_ms
+      if delay_ms == nil then
+        delay_ms = 20
+      end
+      if type(delay_ms) == "number" and delay_ms > 0 then
+        vim.wait(delay_ms, function()
+          return false
+        end, math.max(1, math.min(10, delay_ms)))
+      end
+    end
+  end
+end
+
 function M.send_raw_to_buf(buf, seq)
+  if not M.is_alive_terminal(buf) then
+    return false
+  end
+  prepare_before_send(buf, "raw", seq)
   if not M.is_alive_terminal(buf) then
     return false
   end
@@ -562,6 +607,10 @@ end
 
 function M.send_text_to_buf(buf, text, submit, opts)
   opts = opts or {}
+  if not M.is_alive_terminal(buf) then
+    return false
+  end
+  prepare_before_send(buf, "text", text)
   if not M.is_alive_terminal(buf) then
     return false
   end

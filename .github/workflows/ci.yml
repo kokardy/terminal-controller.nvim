@@ -70,3 +70,6 @@ jobs:
 
       - name: Run terminal_spec.lua
         run: timeout 60 nvim --headless -u NONE -c "set rtp+=." -l tests/terminal_spec.lua
+
+      - name: Run tmux_spec.lua
+        run: timeout 60 nvim --headless -u NONE -c "set rtp+=." -l tests/tmux_spec.lua

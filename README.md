@@ -73,6 +73,21 @@ require("terminal_controller").setup({
     submit_delay_ms = 150,
   },
 
+  backend = {
+    -- "auto" / "tmux" (use tmux copy-mode when a tmux target resolves; falls back to Neovim scroll otherwise), or "nvim"
+    mode = "auto",
+    -- Optional hook: fun(ctx: table): boolean|nil (return true to mark scroll as handled)
+    scroll_handler = nil,
+    -- Optional hook called before sending raw keys or text: fun(ctx: table)
+    before_send = nil,
+    tmux = {
+      -- Automatically exit tmux copy-mode before sending keys/text
+      exit_copy_mode_on_send = true,
+      -- Delay (ms) after exiting copy-mode before sending bytes
+      exit_copy_mode_delay_ms = 20,
+    },
+  },
+
   remote = {
     title = " Terminal Remote ",
     border = "rounded",
@@ -105,6 +120,7 @@ require("terminal_controller").setup({
       { "9", "9" },
     },
     scroll_actions = {
+      -- RHS may be a normal-mode scroll string or fun(ctx: table)
       { "k", "<C-y>" },
       { "j", "<C-e>" },
       { "<C-u>", "<C-u>" },
@@ -175,6 +191,24 @@ vim.o.statusline = "%f %h%m%r%=%{v:lua.require('terminal_controller').statusline
 ```
 
 Whenever the active target is set, switched, or cleared, the plugin triggers `redrawstatus` and emits the `User` autocmd `TerminalControllerTargetChanged` with `ev.data = { tabpage, buf, prev_buf }`.
+
+## tmux Backend & Scroll Hooks
+
+When a target terminal buffer is attached to a tmux session (with `backend.mode` set to `"auto"` or `"tmux"`), remote control routes scroll actions to tmux copy-mode (`copy-mode -e` + `send-keys -X`) instead of Neovim's terminal scrollback, and displays `[tmux]` in the default remote guide header.
+
+- **Target detection priority**:
+  1. Buffer-local variables `vim.b.tmux_target` (required, non-empty string) and optional `vim.b.tmux_socket` (string).
+  2. Fallback parsing of `:terminal` buffer names matching `tmux [-L <socket>] attach-session|attach|a -t <target>` (including `env -u TMUX tmux ...` wrappers).
+- **Copy-mode lifecycle**:
+  - Closing the remote window (`q` / `<Esc>`) preserves tmux copy-mode so your scroll position stays intact.
+  - Sending text always checks `#{pane_in_mode}` and exits copy-mode before sending bytes when `backend.tmux.exit_copy_mode_on_send` is `true` (waiting `exit_copy_mode_delay_ms` milliseconds after cancelling).
+  - Sending raw remote keys checks copy-mode only when flagged (e.g., after upward scrolling or reopening remote control) to avoid spawning `tmux` on every key press.
+- **Scroll precedence**:
+  1. Function RHS in `remote.scroll_actions` (`rhs(ctx)`).
+  2. `backend.scroll_handler(ctx)` (falls through unless it returns `true`).
+  3. Built-in tmux copy-mode backend (when `backend.mode ~= "nvim"` and a tmux target resolves).
+  4. Neovim terminal normal-mode scroll fallback.
+- **Exact session targets**: Exact session targets such as `=my-session` are automatically normalized to `=my-session:` when passed to tmux pane-targeting commands (`if-shell`, `copy-mode`, `send-keys`, `display-message`).
 
 ## Remote Control Default Keys
 
