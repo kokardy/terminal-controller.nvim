@@ -496,6 +496,8 @@ local function prepare_before_send(buf, kind, payload)
       text = payload,
       tmux_target = tmux_target,
     })
+    -- Re-resolve in case before_send updated vim.b.tmux_target / tmux_socket.
+    tmux_target = (mode ~= "nvim") and tmux.resolve_target(buf) or nil
   end
   local tmux_cfg = type(backend_cfg.tmux) == "table" and backend_cfg.tmux or {}
   if mode ~= "nvim" and tmux_target ~= nil and tmux_cfg.exit_copy_mode_on_send ~= false then
@@ -508,7 +510,7 @@ local function prepare_before_send(buf, kind, payload)
       if delay_ms == nil then
         delay_ms = 20
       end
-      if delay_ms > 0 then
+      if type(delay_ms) == "number" and delay_ms > 0 then
         vim.wait(delay_ms, function()
           return false
         end, math.max(1, math.min(10, delay_ms)))

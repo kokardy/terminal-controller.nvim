@@ -112,16 +112,24 @@ local function scroll_remote_target(lhs, rhs)
     backend_cfg = {}
   end
   local mode = backend_cfg.mode or "auto"
+  local tmux_target = (mode ~= "nvim") and tmux.resolve_target(target_buf) or nil
+  local action = type(rhs) == "string" and tmux.normalize_scroll_action(rhs) or nil
+  local ctx = {
+    buf = target_buf,
+    win = target_win,
+    tabpage = tabpage,
+    key = lhs,
+    cmd = type(rhs) == "string" and rhs or nil,
+    action = action,
+    tmux_target = tmux_target,
+    backend = backend_cfg,
+  }
 
   if type(rhs) == "function" then
-    rhs({
-      buf = target_buf,
-      win = target_win,
-      tabpage = tabpage,
-      key = lhs,
-      action = nil,
-      backend = backend_cfg,
-    })
+    local ok, err = pcall(rhs, ctx)
+    if not ok then
+      vim.notify("scroll_actions callback failed: " .. tostring(err), vim.log.levels.WARN)
+    end
     return
   end
 
@@ -129,20 +137,13 @@ local function scroll_remote_target(lhs, rhs)
     return
   end
 
-  local action = tmux.normalize_scroll_action(rhs)
-  local tmux_target = (mode ~= "nvim") and tmux.resolve_target(target_buf) or nil
-  local ctx = {
-    buf = target_buf,
-    win = target_win,
-    tabpage = tabpage,
-    key = lhs,
-    cmd = rhs,
-    action = action,
-    tmux_target = tmux_target,
-  }
-
-  if type(backend_cfg.scroll_handler) == "function" and backend_cfg.scroll_handler(ctx) == true then
-    return
+  if type(backend_cfg.scroll_handler) == "function" then
+    local ok, handled = pcall(backend_cfg.scroll_handler, ctx)
+    if not ok then
+      vim.notify("backend.scroll_handler failed: " .. tostring(handled), vim.log.levels.WARN)
+    elseif handled == true then
+      return
+    end
   end
 
   if mode ~= "nvim" and tmux_target ~= nil and action ~= nil then

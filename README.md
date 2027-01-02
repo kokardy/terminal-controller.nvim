@@ -74,7 +74,7 @@ require("terminal_controller").setup({
   },
 
   backend = {
-    -- "auto" (use tmux copy-mode when target is a tmux session), "nvim", or "tmux"
+    -- "auto" / "tmux" (use tmux copy-mode when a tmux target resolves; falls back to Neovim scroll otherwise), or "nvim"
     mode = "auto",
     -- Optional hook: fun(ctx: table): boolean|nil (return true to mark scroll as handled)
     scroll_handler = nil,

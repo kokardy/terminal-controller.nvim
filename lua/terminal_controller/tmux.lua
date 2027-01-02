@@ -60,6 +60,7 @@ local SHELL_SEPARATORS = {
   ["&&"] = true,
   ["||"] = true,
   ["|"] = true,
+  ["&"] = true,
 }
 
 local TMUX_ATTACH_SUBCOMMANDS = {
@@ -70,8 +71,23 @@ local TMUX_ATTACH_SUBCOMMANDS = {
 
 local TMUX_GLOBAL_ARG_FLAGS = {
   ["-f"] = true,
-  ["-S"] = true,
 }
+
+local wipe_autocmd_registered = false
+
+local function ensure_wipe_cleanup_autocmd()
+  if wipe_autocmd_registered then
+    return
+  end
+  wipe_autocmd_registered = true
+  local group = vim.api.nvim_create_augroup("TerminalControllerTmux", { clear = true })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = group,
+    callback = function(ev)
+      maybe_in_copy_mode[ev.buf] = nil
+    end,
+  })
+end
 
 ---@param str string
 ---@return string
@@ -112,6 +128,9 @@ local function tokenize_command(cmdline)
     elseif ch == "&" and cmdline:sub(i + 1, i + 1) == "&" then
       table.insert(tokens, "&&")
       i = i + 2
+    elseif ch == "&" then
+      table.insert(tokens, "&")
+      i = i + 1
     elseif ch == "|" and cmdline:sub(i + 1, i + 1) == "|" then
       table.insert(tokens, "||")
       i = i + 2
@@ -122,7 +141,7 @@ local function tokenize_command(cmdline)
       local buf = {}
       while i <= len do
         local c = cmdline:sub(i, i)
-        if c:match("%s") or c == ";" or c == "|" or (c == "&" and cmdline:sub(i + 1, i + 1) == "&") then
+        if c:match("%s") or c == ";" or c == "|" or c == "&" then
           break
         elseif c == "'" then
           i = i + 1
@@ -225,11 +244,18 @@ local function parse_term_buf_name(name)
       break
     elseif not has_attach then
       if tok == "-L" then
-        socket = tokens[idx + 1]
+        local val = tokens[idx + 1]
+        if not val or SHELL_SEPARATORS[val] then
+          return nil
+        end
+        socket = val
         idx = idx + 2
       elseif tok:sub(1, 2) == "-L" and #tok > 2 then
         socket = tok:sub(3)
         idx = idx + 1
+      elseif tok == "-S" or (tok:sub(1, 2) == "-S" and #tok > 2) then
+        -- Custom socket path (-S) is unsupported; avoid targeting default server.
+        return nil
       elseif TMUX_GLOBAL_ARG_FLAGS[tok] then
         idx = idx + 2
       elseif TMUX_ATTACH_SUBCOMMANDS[tok] then
@@ -243,7 +269,11 @@ local function parse_term_buf_name(name)
       end
     else
       if tok == "-t" then
-        target = tokens[idx + 1]
+        local val = tokens[idx + 1]
+        if not val or SHELL_SEPARATORS[val] then
+          break
+        end
+        target = val
         idx = idx + 2
       elseif tok:sub(1, 2) == "-t" and #tok > 2 then
         target = tok:sub(3)
@@ -411,6 +441,7 @@ function M.scroll(buf, action, opts)
   if normalized == "bottom" then
     maybe_in_copy_mode[buf] = false
   elseif up_cmd then
+    ensure_wipe_cleanup_autocmd()
     maybe_in_copy_mode[buf] = true
   end
 
@@ -433,7 +464,6 @@ function M.ensure_not_in_copy_mode(buf, opts)
 
   local pane_target = to_pane_target(target_info.target)
   local res = run_tmux({ "display-message", "-p", "-t", pane_target, "#{pane_in_mode}" }, target_info.socket)
-  maybe_in_copy_mode[buf] = false
 
   if res.code ~= 0 then
     return false
@@ -441,9 +471,14 @@ function M.ensure_not_in_copy_mode(buf, opts)
 
   if vim.trim(res.stdout) == "1" then
     local cancel_res = run_tmux({ "send-keys", "-t", pane_target, "-X", "cancel" }, target_info.socket)
-    return cancel_res.code == 0
+    if cancel_res.code == 0 then
+      maybe_in_copy_mode[buf] = false
+      return true
+    end
+    return false
   end
 
+  maybe_in_copy_mode[buf] = false
   return false
 end
 
@@ -464,6 +499,7 @@ end
 ---@param buf integer
 function M.mark_check_needed(buf)
   if buf ~= nil and vim.api.nvim_buf_is_valid(buf) then
+    ensure_wipe_cleanup_autocmd()
     maybe_in_copy_mode[buf] = true
   end
 end

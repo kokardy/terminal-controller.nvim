@@ -172,19 +172,29 @@ add_test("resolve_target prioritizes vim.b vars and parses term buffer names saf
     assert_eq(r5.socket, "my-sock", "compact -L socket")
     assert_eq(r5.target, "my sess", "quoted compact -t target")
 
-    -- Non-tmux commands must not false-match
+    -- Non-tmux commands and unsupported/malformed invocations must not false-match
     local non_tmux = {
       "term:///tmp//200:vim tmux.lua",
       "term:///tmp//201:echo tmux attach -t foo",
       "term:///tmp//202:bash -c 'tmux attach -t foo'",
       "term:///tmp//203:tmux list-sessions",
       "term:///tmp//204:claude --resume tmux",
+      "term:///tmp//205:tmux -S /tmp/custom.sock attach -t mysess",
+      "term:///tmp//206:tmux -S/tmp/custom.sock attach -t mysess",
+      "term:///tmp//207:tmux attach -t ; echo foo",
+      "term:///tmp//208:tmux -L ; attach -t mysess",
       "/tmp/not-a-terminal.lua",
     }
     for _, name in ipairs(non_tmux) do
       vim.api.nvim_buf_set_name(buf, name)
       assert_eq(tmux.resolve_target(buf), nil, "must not match: " .. name)
     end
+
+    -- Single '&' splits shell commands cleanly
+    vim.api.nvim_buf_set_name(buf, "term:///tmp//209:tmux attach -t sess&echo foo")
+    local r6 = tmux.resolve_target(buf)
+    assert(r6 ~= nil, "expected target before single &")
+    assert_eq(r6.target, "sess", "single & must terminate target token")
   end)
   vim.api.nvim_buf_delete(buf, { force = true })
   if not ok then
@@ -286,6 +296,34 @@ add_test("scroll generates expected tmux commands and tracks copy-mode state", f
     next_stdout = "0\n"
     assert_eq(tmux.ensure_not_in_copy_mode(buf), false, "mark_check_needed triggers query")
     assert_eq(#calls, 8, "query ran after mark_check_needed")
+
+    -- Failed display-message or failed cancel keeps flag set so next send retries
+    tmux.mark_check_needed(buf)
+    tmux._set_runner(function(args, socket)
+      table.insert(calls, { args = args, socket = socket })
+      if args[1] == "display-message" then
+        return { code = 1, stdout = "", stderr = "transient error" }
+      end
+      return { code = 0, stdout = "", stderr = "" }
+    end)
+    assert_eq(tmux.ensure_not_in_copy_mode(buf), false, "failed query returns false")
+    local after_fail_query = #calls
+    tmux._set_runner(function(args, socket)
+      table.insert(calls, { args = args, socket = socket })
+      if args[1] == "display-message" then
+        return { code = 0, stdout = "1\n", stderr = "" }
+      end
+      return { code = 1, stdout = "", stderr = "cancel failed" }
+    end)
+    assert_eq(tmux.ensure_not_in_copy_mode(buf), false, "failed cancel returns false")
+    assert_eq(#calls, after_fail_query + 2, "flag preserved after query failure so cancel was attempted")
+
+    tmux._set_runner(function(args, socket)
+      table.insert(calls, { args = args, socket = socket })
+      return { code = 0, stdout = "0\n", stderr = "" }
+    end)
+    assert_eq(tmux.ensure_not_in_copy_mode(buf), false, "flag preserved after cancel failure")
+    assert_eq(#calls, after_fail_query + 3, "retry succeeded and cleared flag")
   end)
 
   tmux.clear_buf(buf)
@@ -361,10 +399,44 @@ add_test("hook precedence, backend.mode=nvim, and before_send work as specified"
     assert_eq(events[3], "handler:<C-u>", "scroll_handler ran for <C-u>")
     assert_eq(#tmux_calls, 1, "fallthrough called tmux.scroll")
 
-    -- 4. before_send called on send_text (raw/text)
+    -- 4. before_send called on send_text (text) and send_raw_to_buf (raw)
     local count_before = #events
     tc.send_text("abc", { buf = term_buf, submit = false, bracketed_paste = false })
     assert_eq(events[count_before + 1], "before:text:abc", "before_send invoked on send_text")
+    assert_eq(terminal.send_raw_to_buf(term_buf, "x"), true, "send_raw_to_buf returns true")
+    assert_eq(events[count_before + 2], "before:raw:x", "before_send invoked on send_raw_to_buf")
+
+    -- 4b. exit_copy_mode_on_send = false skips ensure_not_in_copy_mode
+    tmux.mark_check_needed(term_buf)
+    tc.setup({
+      backend = {
+        mode = "auto",
+        tmux = {
+          exit_copy_mode_on_send = false,
+          exit_copy_mode_delay_ms = 0,
+        },
+      },
+    })
+    local calls_before_skip = #tmux_calls
+    tc.send_text("xyz", { buf = term_buf, submit = false, bracketed_paste = false })
+    assert_eq(#tmux_calls, calls_before_skip, "exit_copy_mode_on_send=false skips tmux query")
+
+    -- 4c. Error in scroll_handler is caught gracefully and falls through to tmux
+    tc.setup({
+      backend = {
+        mode = "auto",
+        scroll_handler = function()
+          error("boom")
+        end,
+      },
+    })
+    local orig_notify = vim.notify
+    ---@diagnostic disable-next-line: duplicate-set-field
+    vim.notify = function() end
+    local calls_before_err = #tmux_calls
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-u>", true, false, true), "mx", false)
+    vim.notify = orig_notify
+    assert_eq(#tmux_calls, calls_before_err + 1, "scroll_handler error falls through to tmux")
     tc.close_remote(true)
 
     -- 5. backend.mode = "nvim" disables tmux backend & [tmux] header
